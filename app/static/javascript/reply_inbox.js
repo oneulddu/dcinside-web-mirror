@@ -71,8 +71,17 @@
         }
         const targets = new Map();
         if (parents.has(POST)) for (const child of comments) targets.set(child, POST);
+        // 디시 답글은 한 단계라 내 답글에 단 답도 원댓글 아래에 달린다.
+        // 내 답글 뒤에 같은 원댓글로 달린 답글은 그 앞의 가장 가까운 내 답글에 단 답으로 본다.
+        const threads = replies.filter(pair => Array.isArray(pair) && id(pair[0]) && pair[1] !== POST && parents.has(pair[1]));
         for (const pair of replies) {
-            if (Array.isArray(pair) && id(pair[0]) && parents.has(pair[0])) targets.set(pair[1], pair[0]);
+            if (!Array.isArray(pair) || !id(pair[0])) continue;
+            if (parents.has(pair[0])) targets.set(pair[1], pair[0]);
+            else {
+                const mine = threads.filter(own => own[0] === pair[0] && +own[1] < +pair[1])
+                    .reduce((a, b) => !a || +b[1] > +a[1] ? b : a, null);
+                if (mine) targets.set(pair[1], mine[1]);
+            }
         }
         const added = [], seen = new Map();
         const existing = new Set(state.inbox.filter(row => samePost(row, post)).map(row => row.id));
@@ -151,7 +160,8 @@
     const context = doc.querySelector("[data-board-context]"), watch = byId("-watch");
     const here = { board: context?.dataset.board, kind: context?.dataset.kind || "", pid: context?.dataset.pid, id: POST };
     const watching = Boolean(watch) && valid(here, true);
-    const title = () => doc.querySelector(".article-head h1")?.textContent || "";
+    // 머리말과 제목 사이의 들여쓰기 공백이 알림 제목에 그대로 들어가지 않게 한 칸으로 줄인다.
+    const title = () => (doc.querySelector(".article-head h1")?.textContent || "").replace(/\s+/g, " ").trim();
     let problem = "", notice = "", busy = false, stopped = false, timer;
     // 푸시는 서버가 설정되어 있고(#reply-inbox-push), 브라우저가 서비스 워커 푸시를 지원할 때만 쓴다.
     const pushBox = byId("-push");

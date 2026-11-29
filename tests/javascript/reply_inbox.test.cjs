@@ -272,6 +272,14 @@ test("only replies to this browser's successful comments in the matching post ar
     assert.deepEqual(load(JSON.stringify(next), 31 * 86400000).mine, []);
 });
 
+test("an answer to my reply filed under the thread's root comment is notified as a reply", () => {
+    const state = load(null, 10), post = { board: "test", kind: "minor", pid: "12", id: "31" };
+    track(state, post, "제목", 10);
+    const edges = [["30", "29"], ["30", "31"], ["40", "33"], ["30", "32"]];
+    receive(state, post, edges, 20, ["29", "30", "31", "32", "33", "40"]);
+    assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["32", "reply"]]);
+});
+
 test("read replies stay read after the older authored-post watch expires", () => {
     const day = 86400000, post = { board: "test", kind: "", pid: "90", id: "post" };
     let state = load(null, day);

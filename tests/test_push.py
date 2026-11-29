@@ -275,6 +275,16 @@ def test_baseline_round_still_pushes_reply(inbox):
     assert [p["title"] for _, p in inbox.sent] == ["푸시 알림을 켰어요", "새 답글 · 제목"]
 
 
+def test_answer_to_own_reply_filed_under_thread_root_is_pushed(inbox):
+    inbox.sync([row("31")])
+    inbox.sent.clear()
+    inbox.comments = [comment("30"), comment("29", "30"), comment("31", "30"), comment("40"),
+                      comment("33", "40"), comment("32", "30", contents="@나 답")]
+    inbox.poll()
+    assert [(p["title"], p["url"]) for _, p in inbox.sent] == [
+        ("새 답글 · 제목", "/read?board=abc&pid=123&kind=minor#comment-32")]
+
+
 def test_transient_retry_then_gone(inbox):
     inbox.sync([row(known="9"), row("12")])
     inbox.sent.clear()

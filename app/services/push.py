@@ -398,13 +398,17 @@ def _reserve_post():
 
 def _matches(post, rows, comments):
     own = {r["id"] for r in rows if r["id"] != "post"}
+    # DC replies are one level deep: an answer to my reply is filed under the thread's root comment.
+    roots = {r: (comments.get(int(r)) or {}).get("reply_to") for r in own}
     count = 0
     newest = None
     for number, comment in comments.items():
         if str(number) in own:
             continue
-        reply = next((r for r in rows if r["id"] != "post" and r["id"] == comment.get("reply_to")
-                      and number > int(r["known"])), None)
+        target = comment.get("reply_to")
+        # known never drops below the watched comment's own number, so later replies in its thread qualify.
+        reply = max((r for r in rows if r["id"] != "post" and target and target in (r["id"], roots[r["id"]])
+                     and number > int(r["known"])), key=lambda r: int(r["id"]), default=None)
         watch = reply or next((r for r in rows if r["id"] == "post" and not r["base"]
                                and number > int(r["known"])), None)
         if watch:
