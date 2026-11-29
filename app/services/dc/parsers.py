@@ -91,23 +91,27 @@ class ParserMixin:
                 return name[:80]
         return None
 
-    def __parse_mobile_headtext_tabs(self, parsed):
+    def __parse_headtext_tabs(self, parsed):
+        candidates = [
+            (link, link.get("href", ""), r"headText_change\(\s*(\d+)\s*\)", node.get("class", ""))
+            for node in parsed.xpath("//ul[contains(@class, 'mal-lst')]//li[a]")
+            for link in node.xpath("./a[1]")
+        ] or [
+            (link, link.get("onclick", ""), r"listSearchHead\(\s*(\d+)\s*\)", link.get("class", ""))
+            for link in parsed.xpath(
+                "//div[contains(concat(' ', normalize-space(@class), ' '), ' center_box ')]"
+                "//li/a[contains(@onclick, 'listSearchHead')]"
+            )
+        ]
         tabs = []
         seen = set()
-        tab_nodes = parsed.xpath("//ul[contains(@class, 'mal-lst')]//li[a]")
-
-        for node in tab_nodes:
-            link_nodes = node.xpath("./a[1]")
-            if not link_nodes:
-                continue
-            link = link_nodes[0]
+        for link, target, head_pattern, active_class in candidates:
             label = " ".join(link.text_content().split())
             if not label:
                 continue
 
-            href = link.get("href", "") or ""
             head_id = None
-            matched = re.search(r"headText_change\(\s*(\d+)\s*\)", href)
+            matched = re.search(head_pattern, target or "")
             if matched:
                 head_id = matched.group(1)
 
@@ -116,12 +120,11 @@ class ParserMixin:
                 continue
             seen.add(key)
 
-            node_class = " {} ".format(node.get("class", ""))
             tabs.append(
                 {
                     "head_id": head_id,
                     "label": label,
-                    "active": " on " in node_class,
+                    "active": "on" in (active_class or "").split(),
                 }
             )
 

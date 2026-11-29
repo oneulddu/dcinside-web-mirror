@@ -1104,10 +1104,39 @@ def test_parse_mobile_headtext_tabs():
         """
     )
 
-    assert api._API__parse_mobile_headtext_tabs(parsed) == [
+    assert api._API__parse_headtext_tabs(parsed) == [
         {"head_id": None, "label": "전체", "active": False},
         {"head_id": "0", "label": "일반", "active": False},
         {"head_id": "10", "label": "📪정보", "active": True},
+    ]
+
+
+def test_parse_pc_headtext_tabs_when_list_falls_back_to_pc():
+    api = API.__new__(API)
+    parsed = lxml.html.fromstring(
+        """
+        <div class="list_array_option clear">
+          <div class="center_box">
+            <div class="inner">
+              <ul>
+                <li><a href="javascript:;" onclick="listSearchHead('all')" class="">전체</a></li>
+                <li><a href="javascript:;" onclick="listSearchHead(0)" class="">%</a></li>
+                <li><a href="javascript:;" onclick="listSearchHead(30)" class="on">정보</a></li>
+              </ul>
+              <div class="subject_morelist" style="display:none;">
+                <ul><li><a href="javascript:;" onclick="listSearchHead(70)" class="">stash</a></li></ul>
+              </div>
+            </div>
+          </div>
+        </div>
+        """
+    )
+
+    assert api._API__parse_headtext_tabs(parsed) == [
+        {"head_id": None, "label": "전체", "active": False},
+        {"head_id": "0", "label": "%", "active": False},
+        {"head_id": "30", "label": "정보", "active": True},
+        {"head_id": "70", "label": "stash", "active": False},
     ]
 
 

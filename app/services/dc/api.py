@@ -208,7 +208,7 @@ class _SessionCookieJar(aiohttp.CookieJar):
 
 class API(ParserMixin):
     __parse_gallery_name = ParserMixin._ParserMixin__parse_gallery_name
-    __parse_mobile_headtext_tabs = ParserMixin._ParserMixin__parse_mobile_headtext_tabs
+    __parse_headtext_tabs = ParserMixin._ParserMixin__parse_headtext_tabs
     __is_usable_board_page = ParserMixin._ParserMixin__is_usable_board_page
     __has_board_rows = ParserMixin._ParserMixin__has_board_rows
     __is_usable_document_page = ParserMixin._ParserMixin__is_usable_document_page
@@ -1158,7 +1158,7 @@ class API(ParserMixin):
                     yield item
                 return
             if not headtexts_captured:
-                headtexts = self.__parse_mobile_headtext_tabs(parsed)
+                headtexts = self.__parse_headtext_tabs(parsed)
                 if headtexts_collector is not None:
                     headtexts_collector[:] = headtexts
                 else:
