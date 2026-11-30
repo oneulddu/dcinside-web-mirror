@@ -293,7 +293,9 @@ pm2 logs dc-mirror
   HTML GET navigations get a 200/no-store challenge (`app/templates/visitor_check.html`);
   `app/static/javascript/visitor_check.js` stores the signed, constant `v1` cookie for 180 days
   and reloads, with at most two automatic attempts per tab. HEAD stays bodyless and does not
-  set cookies or call upstream. Only static files, healthz and favicon are exempt.
+  set cookies or call upstream. Only static files, healthz and favicon are exempt, plus HTML GET
+  page navigations whose User-Agent is exactly `APPLE_LINK_PREVIEW_UA` (Apple LinkPresentation,
+  which builds Messages/Notes previews without running JavaScript); media, JSON and POSTs stay gated.
 - `MIRROR_VISITOR_CHECK=1` enables it (production default); development/tests default off.
   `0` or `off` disables it. It does not bind tokens to IP or UA and uses no ProxyFix.
 - JSON/JS requests receive 403 with `ok: false`, `code: "visitor_check_required"`,
@@ -302,7 +304,7 @@ pm2 logs dc-mirror
   Loaders offer a refresh action and board polling stops. Form POSTs get a terminal 403
   with a safe GET link, never a challenge or POST replay; media gets a non-HTML 403.
 - HTML fetches from page routes must send `X-Mirror-Fetch: 1` (board updates/return refresh);
-  marked requests get JSON errors rather than an HTML challenge. No UA/Referer heuristics.
+  marked requests get JSON errors rather than an HTML challenge. No other UA/Referer heuristics.
 - This is a deterrent, **not bot authentication**: a scraper can extract the token from
   the challenge HTML without running JavaScript. There is deliberately no obfuscation.
 

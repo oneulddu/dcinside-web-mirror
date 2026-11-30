@@ -72,6 +72,54 @@ def test_exemptions(app):
     assert "location.reload()" in script.text
 
 
+# Recorded from Messages/Notes preview requests in the production access log.
+APPLE_LINK_PREVIEW_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) "
+    "Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0"
+)
+
+
+def test_apple_link_preview_gets_the_post_title_not_the_challenge(app, monkeypatch):
+    from app import routes
+
+    async def fake_async_read(pid, board, kind=None, recommend=0, **kwargs):
+        return ({"title": "공유 미리보기 글", "author": "익명", "author_code": None, "time": "-",
+                 "voteup_count": 0, "contents": "미리보기 설명", "html": "<p>본문</p>",
+                 "related_posts": []}, [], [])
+
+    monkeypatch.setattr(routes, "async_read", fake_async_read)
+
+    response = app.test_client().get(
+        "/read?board=test&pid=123", headers={"Accept": "*/*", "User-Agent": APPLE_LINK_PREVIEW_UA}
+    )
+
+    assert response.status_code == 200
+    assert CHALLENGE_MARKER not in response.text
+    assert '<meta property="og:title" content="공유 미리보기 글">' in response.text
+
+
+@pytest.mark.parametrize(("method", "path", "user_agent"), [
+    ("GET", "/recent", APPLE_LINK_PREVIEW_UA + " extra"),
+    ("GET", "/recent", "facebookexternalhit/1.1"),
+    ("HEAD", "/recent", APPLE_LINK_PREVIEW_UA),
+    ("GET", "/media", APPLE_LINK_PREVIEW_UA),
+    ("GET", "/read/related", APPLE_LINK_PREVIEW_UA),
+    ("POST", "/recent/clear", APPLE_LINK_PREVIEW_UA),
+])
+def test_link_preview_exemption_does_not_open_other_requests(app, monkeypatch, method, path, user_agent):
+    def forbidden(**kwargs):
+        pytest.fail("protected view called")
+
+    with app.test_request_context(path, method=method):
+        from flask import request
+        endpoint = request.endpoint
+    monkeypatch.setitem(app.view_functions, endpoint, forbidden)
+
+    response = app.test_client().open(path, method=method, headers={**PAGE_HEADERS, "User-Agent": user_agent})
+
+    assert response.status_code in (200, 403)
+
+
 @pytest.mark.parametrize("value", [False, "off", "0"])
 def test_disabled_check_lets_requests_through(app, value):
     app.config["VISITOR_CHECK"] = value

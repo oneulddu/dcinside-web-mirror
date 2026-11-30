@@ -26,6 +26,11 @@ _JSON_ENDPOINTS = frozenset({
     "poker.post_list", "poker.comments",
 })
 FETCH_HEADER = "X-Mirror-Fetch"
+# Apple LinkPresentation (Messages, Notes, share sheet) never runs the challenge script.
+APPLE_LINK_PREVIEW_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_11_1) AppleWebKit/601.2.4 (KHTML, like Gecko) "
+    "Version/9.0.1 Safari/601.2.4 facebookexternalhit/1.1 Facebot Twitterbot/1.0"
+)
 MESSAGE = "방문 확인이 필요해요. 아무것도 전송하지 않았어요. 입력한 내용은 따로 보관한 뒤 페이지를 새로고침해 주세요."
 
 
@@ -78,6 +83,8 @@ def check_visitor():
                            error=MESSAGE, sent=False)
         response.status_code = 403
     elif _wants_page():
+        if request.method == "GET" and request.headers.get("User-Agent") == APPLE_LINK_PREVIEW_UA:
+            return None
         response = make_response(render_template(
             "visitor_check.html",
             cookie=COOKIE,
