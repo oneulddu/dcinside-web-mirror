@@ -278,6 +278,41 @@ test("an answer to my reply filed under the thread's root comment is notified as
     const edges = [["30", "29"], ["30", "31"], ["40", "33"], ["30", "32"]];
     receive(state, post, edges, 20, ["29", "30", "31", "32", "33", "40"]);
     assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["32", "reply"]]);
+    assert.equal(cursor(state, post), "40");
+});
+
+test("legacy checked reply watches skip retroactive thread answers until a complete baseline, then notify new ones", () => {
+    const post = { board: "test", kind: "minor", pid: "12", id: "31" };
+    const legacy = {
+        mine: [{ board: "test", kind: "minor", pid: "12", id: "31", title: "제목", at: 10, checked: 15, floor: "31", seen: [] }],
+        inbox: [],
+        checked: 15,
+    };
+    const state = load(JSON.stringify(legacy), 20);
+    // 불완전 응답에서는 스레드 간접 답글을 건너뛰고 기준선도 올리지 않지만, 직접 답글은 알린다.
+    receive(state, post, [["30", "31"], ["30", "32"], ["31", "33"]], 25, ["30", "31", "32", "33"], {}, false);
+    assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["33", "reply"]]);
+    assert.equal(cursor(state, post), "33");
+    // 첫 완전 응답에서는 과거 스레드 답글(32, 34)을 알리지 않고 최신 댓글 번호(35)로 기준선을 맞춘다.
+    receive(state, post, [["30", "31"], ["30", "32"], ["31", "33"], ["30", "34"]], 30, ["30", "31", "32", "33", "34", "35"], {}, true);
+    assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["33", "reply"]]);
+    assert.equal(cursor(state, post), "35");
+    // 기준선 확정 이후 새로 달린 스레드 답글(36)은 정상적으로 알린다.
+    receive(state, post, [["30", "31"], ["30", "32"], ["31", "33"], ["30", "34"], ["30", "36"]], 40,
+        ["30", "31", "32", "33", "34", "35", "36"], {}, true);
+    assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["36", "reply"], ["33", "reply"]]);
+    assert.equal(cursor(state, post), "36");
+});
+
+test("a complete poll advances floor and push known on every watch row for the post", () => {
+    const post = { board: "test", kind: "minor", pid: "50", id: "10" };
+    const state = load(null, 10);
+    track(state, post, "제목", 10);
+    track(state, { ...post, id: "20" }, "제목", 11);
+    receive(state, post, [["5", "10"], ["5", "20"], ["5", "22"]], 20, ["5", "10", "20", "22", "25"], {}, true);
+    assert.deepEqual(state.inbox.map(row => [row.id, row.type]), [["22", "reply"]]);
+    assert.equal(cursor(state, post), "25");
+    assert.deepEqual(pushRows(state).map(row => [row.id, row.known]), [["20", "25"], ["10", "25"]]);
 });
 
 test("read replies stay read after the older authored-post watch expires", () => {

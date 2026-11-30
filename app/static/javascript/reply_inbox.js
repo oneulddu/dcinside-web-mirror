@@ -19,7 +19,9 @@
             .filter(row => valid(row, key === "mine") && row.at >= now - 30 * DAY && row.at <= now);
         // push: 이 브라우저의 푸시 구독 주소, 마지막으로 서버에 보낸 감시 목록과 시각, 보낼 때마다 커지는 rev.
         const push = data?.push;
-        return { mine: rows("mine").slice(0, 50), inbox: rows("inbox").slice(0, 100),
+        const mine = rows("mine").slice(0, 50).map(row =>
+            row.thread === true || Number(row.checked) > 0 ? row : { ...row, thread: true });
+        return { mine, inbox: rows("inbox").slice(0, 100),
             checked: Math.min(now, Number(data?.checked) || 0),
             push: { endpoint: typeof push?.endpoint === "string" && push.endpoint.startsWith("https://") ? push.endpoint : "",
                 sig: typeof push?.sig === "string" ? push.sig : "", synced: Math.min(now, Number(push?.synced) || 0),
@@ -41,7 +43,7 @@
         state.inbox = state.inbox.filter(row => !sameRow(row, ref));
         state.mine.unshift({ board: ref.board, kind: ref.kind, pid: ref.pid, id: ref.id,
             title: short(title, 100), at: now, checked: 0, floor: ref.id === POST ? "0" : ref.id, seen: [],
-            ...(base ? { base: true } : {}) });
+            thread: true, ...(base ? { base: true } : {}) });
         state.mine.length = Math.min(50, state.mine.length);
     }
 
@@ -80,7 +82,7 @@
             else {
                 const mine = threads.filter(own => own[0] === pair[0] && +own[1] < +pair[1])
                     .reduce((a, b) => !a || +b[1] > +a[1] ? b : a, null);
-                if (mine) targets.set(pair[1], mine[1]);
+                if (mine && parents.get(mine[1]).thread === true) targets.set(pair[1], mine[1]);
             }
         }
         const added = [], seen = new Map();
@@ -108,6 +110,18 @@
             const mine = parents.get(parent), ordered = [...ids].sort((a, b) => +b - +a);
             mine.seen = ordered.slice(0, 100);
             if (ordered.length > 100) mine.floor = ordered[100];
+        }
+        if (complete) {
+            // 완전한 댓글 목록을 확인했으면 모든 감시 행의 기준선을 최신 댓글 번호로 끌어올려
+            // 이후 규칙이 넓어지거나 재동기화되어도 과거 댓글이 다시 알림으로 뜨지 않게 한다.
+            const highest = Math.max(0, ...comments.filter(id).map(Number));
+            for (const mine of parents.values()) {
+                if (highest > +mine.floor) {
+                    mine.floor = String(highest);
+                    mine.seen = mine.seen.filter(n => +n > highest);
+                }
+                mine.thread = true;
+            }
         }
         added.sort((a, b) => +b.id - +a.id);
         state.inbox = added.concat(state.inbox).slice(0, 100);
