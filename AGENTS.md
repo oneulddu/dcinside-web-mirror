@@ -349,16 +349,17 @@ Routes use `async_bridge.run_async(coro)` to bridge Flask's sync context with as
   Replies to replies use the selected reply's id/author and `mention: true` (DC `com_mention`).
   Unlocked DC pages show a browser-local reply inbox (`reply_inbox.js`). Only a successful
   new post or comment with a returned id is tracked (last 50/30 days); no nickname, password or shared DC
-  notification token is used. While visible and online, check at most one watched post per
-  minute via the gated `/read/reply-activity`; comment ids and reply-id pairs leave the route, plus
+  notification token is used. While visible and online, prioritize pushed posts immediately; otherwise
+  check at most one watched post per minute via the gated `/read/reply-activity`; comment ids and reply-id pairs leave the route, plus
   `previews` (display author ≤40 chars, whitespace-collapsed text ≤80 chars or "이모티콘") only for the
   newest 100 comments above the client's optional `after` cursor (`cursor()`: the lowest already-seen
   number among that post's watch rows). Inbox rows show the preview under the post title.
   New-post success records the post before redirecting, never on modify. Own comments are skipped;
   a reply to an owned comment in an owned post is one notification, not two.
   The read page `#reply-inbox-watch` toggles a post-level watch on any post; such rows carry `base`
-  until the first check with `complete: true` (the read payload's `_comments_complete`), which only
-  sets the baseline: older comments are never notified, replies to owned comments still are. Turning it off removes
+  until the first check with `complete: true` (the read payload's `_comments_complete`), which
+  sets the baseline and includes comments from the first pending pushed id onward. Older comments are
+  not notified, but replies to owned comments still are. Turning it off removes
   only the post row. An inbox row's "알림 끄기" removes every watch row and entry of that post; there
   is no persistent mute, so a later own comment there is tracked again. "읽은 알림 지우기" drops read entries.
   Hidden tabs never poll. Closed-tab delivery is Web Push, offered in the dialog (`#reply-inbox-push`) only
@@ -366,7 +367,8 @@ Routes use `async_bridge.run_async(coro)` to bridge Flask's sync context with as
   (iOS drops the gesture after an await), registers `static/javascript/push_sw.js`, subscribes with the key
   from `/push/key` and POSTs `/push/sync`; a failed turn-on removes the subscription it made. The worker
   keeps its default `/static/javascript/` scope, so it controls no page and `serviceWorker.ready` is never
-  used; it only handles `push` (always shows the payload, no network, no `fetch` handler) and
+  used; it activates via `skipWaiting()` and handles `push` (shows the payload and queues local inbox
+  hints, no network, no `fetch` handler) and
   `notificationclick` (opens only `/` or `/read?...`). The page re-registers it on load while push is on.
   `push` in the same localStorage state holds `{endpoint, sig, synced, tried, rev}`. Re-sync runs only while
   push is on: when a row's `(board, kind, pid, id, at)` set changes, after 24h, or on load when the

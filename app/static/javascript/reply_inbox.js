@@ -9,7 +9,7 @@
     const id = value => typeof value === "string" && /^[1-9][0-9]{0,14}$/.test(value);
     const valid = (row, allowPost) => row && typeof row.board === "string" && /^[A-Za-z0-9_]{1,80}$/.test(row.board)
         && ["", "normal", "minor", "mini", "person"].includes(row.kind) && id(row.pid) && (id(row.id) || (allowPost && row.id === POST));
-    const samePost = (a, b) => a.board === b.board && a.kind === b.kind && a.pid === b.pid;
+    const samePost = (a, b) => a.board === b.board && (a.kind || "normal") === (b.kind || "normal") && a.pid === b.pid;
     const sameRow = (a, b) => samePost(a, b) && a.id === b.id;
 
     function load(raw, now) {
@@ -59,20 +59,23 @@
         return rows.length ? String(Math.min(...rows.map(known))) : "";
     }
 
-    function receive(state, post, replies, now, comments = [], previews = {}, complete = true) {
+    function receive(state, post, replies, now, comments = [], previews = {}, complete = true, pushed = "") {
         const parents = new Map(state.mine.filter(row => samePost(row, post)).map(row => [row.id, row]));
         const watched = parents.get(POST);
+        const pushedBaseline = watched?.base && complete && id(pushed);
         if (watched?.base) {
             // 댓글을 다 받지 못한 응답으로 기준선을 잡으면 빠진 옛 댓글이 나중에 새 알림으로 쏟아진다.
             if (complete) {
-                watched.floor = String(Math.max(+watched.floor, ...comments.filter(id).map(Number)));
+                if (!pushedBaseline) watched.floor = String(Math.max(+watched.floor, ...comments.filter(id).map(Number)));
                 delete watched.base;
             }
             // 기준선을 잡는 확인에서는 내 댓글의 답글을 내 댓글 기록만으로 판단해 묻히지 않게 한다.
-            parents.delete(POST);
+            if (!pushedBaseline) parents.delete(POST);
         }
         const targets = new Map();
-        if (parents.has(POST)) for (const child of comments) targets.set(child, POST);
+        if (parents.has(POST)) for (const child of comments) {
+            if (!pushedBaseline || +child >= +pushed) targets.set(child, POST);
+        }
         // 디시 답글은 한 단계라 내 답글에 단 답도 원댓글 아래에 달린다.
         // 내 답글 뒤에 같은 원댓글로 달린 답글은 그 앞의 가장 가까운 내 답글에 단 답으로 본다.
         const threads = replies.filter(pair => Array.isArray(pair) && id(pair[0]) && pair[1] !== POST && parents.has(pair[1]));
@@ -135,12 +138,19 @@
             if (!win.caches || !await win.caches.has(HANDOFF)) return false;
             const cache = await win.caches.open(HANDOFF), answer = await cache.match(HANDOFF_KEY);
             if (!answer || !await cache.delete(HANDOFF_KEY)) return false;
-            const { url, at } = await answer.json(), target = new URL(url, win.location.href);
-            if (target.origin !== win.location.origin || !(target.pathname === "/" || target.pathname === "/read")
+            const { url, at, opened } = await answer.json(), target = new URL(url, win.location.href);
+            if (target.origin !== win.location.origin || !(target.href === target.origin + "/" || (target.pathname === "/read" && target.search))
                 || !(Math.abs(Date.now() - at) < 60000)) return false;
             const current = new URL(win.location.href);
-            if (current.pathname === target.pathname && current.search === target.search) {
-                win.history.replaceState(win.history.state, "", target.href);
+            const ref = url => ({ board:url.searchParams.get("board"), kind:url.searchParams.get("kind"), pid:url.searchParams.get("pid") });
+            if (current.pathname === target.pathname && (current.pathname === "/" || samePost(ref(current), ref(target)))) {
+                if (opened && current.hash === target.hash) return true;
+                current.hash = target.hash;
+                win.history.replaceState(win.history.state, "", current.href);
+                if (opened) {
+                    win.document.getElementById(target.hash.slice(1))?.scrollIntoView();
+                    return true;
+                }
                 if (win.MirrorCommentForm?.hasDraft?.()) {
                     const anchor = win.document.getElementById(target.hash.slice(1)) || win.document.getElementById("comment-title");
                     anchor?.scrollIntoView();
@@ -160,7 +170,7 @@
         const followNow = () => { if (!doc.hidden) follow(root); };
         nav.serviceWorker.addEventListener("message", event => {
             if (event.data === HANDOFF + ":ready?") event.ports[0]?.postMessage(HANDOFF);
-            else if (event.data === HANDOFF) followNow();
+            else if (event.data === HANDOFF) follow(root);
         });
         nav.serviceWorker.startMessages();
         doc.addEventListener("visibilitychange", followNow);
@@ -284,24 +294,60 @@
         if (!doc.hidden && !stopped && root.navigator.onLine !== false && read().mine.length)
             timer = setTimeout(check, delay);
     }
-    async function check() {
-        if (busy || stopped || doc.hidden || !root.navigator.onLine) return;
-        // 만료된 행이나 24시간 지난 푸시 목록은 보이는 탭의 확인 때 다시 보낸다.
-        resync();
-        const state = read(), now = Date.now();
-        if (!state.mine.length) return;
-        if (state.checked + INTERVAL > now) return schedule(state.checked + INTERVAL - now);
-        const post = state.mine.reduce((a, b) => a.checked <= b.checked ? a : b);
-        state.checked = now;
-        state.mine.filter(row => samePost(row, post)).forEach(row => { row.checked = now; });
-        save(state);
+    const PENDING = "mirror-reply-pending";
+    async function pending() {
+        if (!root.caches || !await root.caches.has(PENDING)) return [];
+        const cache = await root.caches.open(PENDING), keys = await cache.keys(), state = read(), hints = [];
+        for (const key of keys) {
+            const q = new URL(key.url).searchParams;
+            const post = {board:q.get("board"), kind:q.get("kind") || "", pid:q.get("pid")};
+            if (+q.get("at") < Date.now() - 30 * DAY || !state.mine.some(row => samePost(row, post))) await cache.delete(key);
+            else hints.push({post, comment:q.get("comment"), remove:() => cache.delete(key)});
+        }
+        return hints;
+    }
+    const active = () => !stopped && !doc.hidden && nav.onLine !== false;
+    const retryAt = new Map();
+    const postKey = post => [post.board, post.kind || "normal", post.pid].join(":");
+    let wakeAgain = false;
+    function wake() {
+        if (root.caches) check(true);
+        else schedule(1500);
+    }
+    async function check(pendingOnly = false) {
+        if (!active()) return;
+        if (busy) { if (pendingOnly) wakeAgain = true; return; }
         busy = true;
-        const query = new URLSearchParams({ board: post.board, pid: post.pid, kind: post.kind });
-        const after = cursor(state, post);
-        if (/^[0-9]{1,15}$/.test(after)) query.set("after", after);
-        const controller = new AbortController();
-        const deadline = setTimeout(() => controller.abort(), 20000);
+        let next = INTERVAL, deadline, pendingKey;
         try {
+            resync();
+            const hints = await pending();
+            if (!active()) return;
+            const state = read(), now = Date.now();
+            if (!state.mine.length) return;
+            for (const [key, until] of retryAt) if (until <= now) retryAt.delete(key);
+            const eligible = state.mine.filter(row => !retryAt.has(postKey(row)));
+            const pendingRows = hints.map(hint => eligible.find(row => samePost(hint.post, row))).filter(Boolean);
+            const routineDue = !pendingOnly && state.checked + INTERVAL <= now;
+            const oldest = routineDue && eligible.reduce((a, b) => !a || a.checked > b.checked ? b : a, null);
+            const post = pendingRows[0] || oldest;
+            if (!post) {
+                const retryDelay = Math.min(INTERVAL, ...Array.from(retryAt.values(), until => until - now));
+                next = eligible.length ? Math.min(retryDelay, Math.max(pendingOnly ? 1500 : 0, state.checked + INTERVAL - now)) : retryDelay;
+                return;
+            }
+            const receipts = hints.filter(hint => samePost(hint.post, post));
+            if (receipts.length) pendingKey = postKey(post);
+            else state.checked = now;
+            state.mine.filter(row => samePost(row, post)).forEach(row => { row.checked = now; });
+            if (receipts.length && (pendingRows.some(row => !samePost(row, post)) ||
+                (state.checked + INTERVAL <= now && eligible.some(row => !samePost(row, post))))) next = 0;
+            save(state);
+            const query = new URLSearchParams({ board: post.board, pid: post.pid, kind: post.kind });
+            const after = cursor(state, post);
+            if (/^[0-9]{1,15}$/.test(after)) query.set("after", after);
+            const controller = new AbortController();
+            deadline = setTimeout(() => controller.abort(), 20000);
             const response = await root.fetch("/read/reply-activity?" + query, {
                 headers: { Accept: "application/json" }, cache: "no-store", signal: controller.signal
             });
@@ -313,17 +359,36 @@
                 latest.mine = latest.mine.filter(row => !samePost(row, post));
                 save(latest);
                 resync();
+                await Promise.all(receipts.map(hint => hint.remove()));
+                next = 0;
             } else {
                 if (!response.ok) throw Error();
                 const data = await response.json();
                 if (data.ok !== true || !Array.isArray(data.replies)) throw Error();
+                const baseline = read().mine.some(row => samePost(row, post) && row.base);
+                const relevant = baseline ? (await pending()).filter(hint => samePost(hint.post, post)) : receipts;
+                const first = relevant.map(hint => hint.comment).filter(id).sort((a, b) => +a - +b)[0];
                 const latest = read();
-                receive(latest, post, data.replies, Date.now(), data.comments, data.previews, data.complete !== false);
+                receive(latest, post, data.replies, Date.now(), data.comments, data.previews, data.complete !== false, first);
+                if (pendingKey && data.complete === false) retryAt.set(pendingKey, Date.now() + INTERVAL);
                 save(latest);
+                if (data.complete !== false && receipts.length) {
+                    await Promise.all(receipts.map(hint => hint.remove()));
+                    next = 0;
+                }
                 problem = "";
             }
-        } catch (_) { problem = "지금은 알림을 확인할 수 없어요. 잠시 뒤 다시 확인해요."; }
-        finally { clearTimeout(deadline); busy = false; render(); schedule(INTERVAL); }
+        } catch (_) {
+            if (pendingKey) retryAt.set(pendingKey, Date.now() + INTERVAL);
+            problem = "지금은 알림을 확인할 수 없어요. 잠시 뒤 다시 확인해요.";
+        }
+        finally {
+            clearTimeout(deadline);
+            busy = false;
+            render();
+            schedule(wakeAgain ? 0 : next);
+            wakeAgain = false;
+        }
     }
 
     async function send(path, body) {
@@ -490,7 +555,7 @@
     }
     doc.addEventListener("mirror:comment-written", event => remember(event.detail, title()));
     doc.addEventListener("mirror:post-written", event => remember({ ...event.detail, id: POST }, event.detail.title));
-    button.addEventListener("click", () => { notice = ""; dialog.showModal(); render(); schedule(0); });
+    button.addEventListener("click", () => { notice = ""; dialog.showModal(); render(); check(); });
     if (watching) {
         watch.hidden = false;
         watch.addEventListener("click", () => {
@@ -533,11 +598,15 @@
         render();
     });
     root.addEventListener("storage", event => { if (!event.key || event.key === KEY) { render(); schedule(1500); } });
-    doc.addEventListener("visibilitychange", () => schedule(1500));
-    root.addEventListener("online", () => schedule(1500));
-    root.addEventListener("pageshow", () => { render(); schedule(1500); });
+    if (root.caches && nav.serviceWorker) nav.serviceWorker.addEventListener("message", event => {
+        if (event.data === PENDING) wake();
+    });
+    doc.addEventListener("visibilitychange", wake);
+    root.addEventListener("focus", wake);
+    root.addEventListener("online", wake);
+    root.addEventListener("pageshow", () => { render(); wake(); });
     root.addEventListener("pagehide", () => { clearTimeout(timer); clearTimeout(syncTimer); });
     render();
-    schedule(1500);
+    wake();
     verify().catch(() => { /* 구독 확인에 실패해도 알림함은 그대로 쓴다. */ });
 })(typeof window !== "undefined" ? window : globalThis);
