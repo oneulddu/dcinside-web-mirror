@@ -2589,6 +2589,26 @@ async def test_mobile_comment_rows_accept_classless_comment_items():
     assert comments == ["1"]
 
 
+@pytest.mark.parametrize("source", ["mobile", "pc"])
+@pytest.mark.parametrize(("memo", "expected"), [
+    ("<span>@달봄</span> 풀어드<b>렸습니다</b><br><br><span>@ㅇㅇ</span>썻어욤",
+     "@달봄 풀어드렸습니다\n\n@ㅇㅇ 썻어욤"),
+    ("<span>@달봄</span>(감사합니다)", "@달봄 (감사합니다)"),
+    ("<span>@달봄</span>-감사", "@달봄 -감사"),
+    ("<span>@달봄_</span>감사합니다", "@달봄_ 감사합니다"),
+    ("\n    첫줄<br>\n    둘째\n    <br>\n    셋째\n넷째\n  ", "첫줄\n둘째\n셋째\n넷째"),
+])
+def test_comment_markup_preserves_mention_boundaries_and_line_breaks(source, memo, expected):
+    api = API.__new__(API)
+    if source == "mobile":
+        li = lxml.html.fromstring(f'<li class="comment-add"><div></div><p class="txt">{memo}</p></li>')
+        comment = api._API__parse_mobile_comment_li(li)
+    else:
+        comment = api._API__parse_pc_comment({"memo": memo, "depth": 1})
+
+    assert comment.contents == expected
+
+
 def test_parse_mobile_comment_preserves_submanager_role():
     api = API.__new__(API)
     li = lxml.html.fromstring(

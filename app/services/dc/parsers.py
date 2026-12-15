@@ -30,6 +30,22 @@ def _author_search_name(value, strip_suffix=True, known_suffix=None):
     return name or None
 
 
+def _comment_text(node):
+    lines = []
+    parts = []
+    for part in node.xpath(".//text() | .//br"):
+        if not isinstance(part, str):
+            lines.append("".join(parts).strip())
+            parts.clear()
+            continue
+        # 언급 태그 바로 뒤에 붙은 본문까지 닉네임으로 인식하지 않도록 한다.
+        if parts and parts[-1].lstrip().startswith("@") and not parts[-1][-1].isspace() and not part[0].isspace():
+            parts.append(" ")
+        parts.append(part)
+    lines.append("".join(parts).strip())
+    return "\n".join(lines).strip()
+
+
 def to_int(value, default=0):
     if value is None:
         return default
@@ -616,7 +632,7 @@ class ParserMixin:
             parent_id=li.get("m_no"),
             author=author,
             author_id=author_id,
-            contents="\n".join(i.strip() for i in content_node.itertext() if i.strip()),
+            contents=_comment_text(content_node),
             dccon=dccon,
             voice=voice,
             time=self.__parse_time(time_node.text_content() if time_node is not None else ""),
@@ -1353,7 +1369,7 @@ class ParserMixin:
                     voice_nodes = fragment.xpath(".//iframe/@src")
                     if voice_nodes:
                         voice = voice_nodes[0]
-                contents = "\n".join(i.strip() for i in fragment.itertext() if i.strip())
+                contents = _comment_text(fragment)
             except Exception:
                 contents = re.sub(r"<[^>]+>", "", memo).strip()
 

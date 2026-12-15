@@ -2701,7 +2701,6 @@ html[data-media-block-mode="all"] .article-body:not([data-body-media-ready="true
 .comment-main {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
     min-width: 0;
     max-width: 100%;
 }
@@ -2738,6 +2737,7 @@ html[data-media-block-mode="all"] .article-body:not([data-body-media-ready="true
 
 .dccon-frame {
     display: inline-flex;
+    align-self: flex-start;
     align-items: flex-start;
     max-width: 100%;
 }
