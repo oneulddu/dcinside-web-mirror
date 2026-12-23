@@ -118,6 +118,59 @@ def test_low_confidence_does_not_auto_submit(setup, monkeypatch):
     assert data["text"] == "b3큐" and data["auto"] is False
 
 
+def test_low_confidence_captcha_is_queued_before_submit(setup, monkeypatch):
+    _, client, _, _, _ = setup
+    monkeypatch.setattr(captcha_recognizer, "recognize",
+                        lambda data: {"text": "b3큐", "confidences": [0.5], "min_confidence": 0.5, "auto": False})
+    query = load_captcha(client)
+    client.get("/write/captcha/recognize?" + query)
+    pending = _with_app(setup, captcha_failures.pending)
+    assert len(pending) == 1
+    assert pending[0]["reason"] == "low" and pending[0]["predicted"] == "b3큐"
+    assert pending[0]["corrected"] == "b3큐"
+    page = client.get("/write/captcha/review", headers={"Sec-Fetch-Site": "none"})
+    assert "확신도 낮음" in page.get_data(as_text=True)
+    # 통과한 답으로 대기 항목이 라벨로 넘어간다.
+    manager = setup[2]
+    manager.result = {"ok": True, "data": {"result": True}}
+    response = client.post("/write", json={"board": "programming", "subject": "제목", "body": "본문",
+                                           "nickname": "ㅇㅇ", "password": "pw",
+                                           "captcha_key": KEY, "captcha_code": "b3쿠"}, headers=ORIGIN)
+    assert response.json["ok"] is True
+    assert _with_app(setup, captcha_failures.pending) == []
+    labels = _with_app(setup, captcha_failures.labels)
+    assert len(labels) == 1 and labels[0]["label"] == "b3쿠" and labels[0]["reason"] == "low"
+
+
+def test_rejected_item_survives_repeated_low_recognition_and_success(setup, monkeypatch):
+    _, client, manager, _, _ = setup
+    monkeypatch.setattr(captcha_recognizer, "recognize",
+                        lambda data: {"text": "b3큐", "confidences": [0.5], "min_confidence": 0.5, "auto": False})
+    query = load_captcha(client)
+    client.get("/write/captcha/recognize?" + query)
+    manager.result = {"ok": False, "error": {"name": "CaptchaRequiredError", "cause": ""}}
+    body = {"board": "programming", "subject": "제목", "body": "본문",
+            "nickname": "ㅇㅇ", "password": "pw", "captcha_key": KEY, "captcha_code": "b3쿠"}
+    assert client.post("/write", json=body, headers=ORIGIN).json["code"] == "captcha_required"
+    pending = _with_app(setup, captcha_failures.pending)
+    assert sorted(item["reason"] for item in pending) == ["low", "rejected"]
+    client.get("/write/captcha/recognize?" + query)
+    pending = _with_app(setup, captcha_failures.pending)
+    assert sorted(item["reason"] for item in pending) == ["low", "rejected"]
+    manager.result = {"ok": True, "data": {"result": True, "no": 321}}
+    assert client.post("/write", json={**body, "captcha_code": "b3큐"}, headers=ORIGIN).json["ok"] is True
+    pending = _with_app(setup, captcha_failures.pending)
+    assert len(pending) == 1 and pending[0]["reason"] == "rejected" and pending[0]["corrected"] == "b3쿠"
+
+
+def test_high_confidence_captcha_is_not_queued(setup):
+    _, client, _, _, _ = setup
+    query = load_captcha(client)
+    data = client.get("/write/captcha/recognize?" + query).json
+    assert data["auto"] is True
+    assert _with_app(setup, captcha_failures.pending) == []
+
+
 def test_threshold_from_calibration():
     _require_captcha()
     assert captcha_recognizer.AUTO_THRESHOLD == 0.9992

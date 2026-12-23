@@ -1357,7 +1357,7 @@ def _captcha_auto(data):
     return isinstance(data, dict) and data.get("captcha_auto") is True
 
 
-def _record_captcha_attempt(op, answer, result, auto=False):
+def _record_captcha_attempt(op, answer, result, auto=False, board=""):
     if not isinstance(answer, dict) or not answer.get("key") or not answer.get("code"):
         return
     kind = _rejected_captcha_kind(op)
@@ -1370,6 +1370,8 @@ def _record_captcha_attempt(op, answer, result, auto=False):
               or (result.get("code") == "login_needed" and result.get("reason") == "captcha"))
     try:
         captcha_failures.record_attempt(passed=passed, failed=failed, auto=auto)
+        if passed:
+            captcha_failures.resolve(kind=kind, board=board, key=answer["key"], label=answer["code"])
     except (OSError, ValueError, KeyError, TypeError):
         # 통계 기록 실패가 쓰기·로그인 답을 막지 않는다.
         pass
@@ -1454,7 +1456,7 @@ def write_account_login():
             return _write_invalid("captcha", "보안 코드를 1~10자로 입력해 주세요.")
     result, status = dc_write.perform("account_login", account=slot, otp=otp, captcha=captcha)
     if captcha is not None:
-        _record_captcha_attempt("login", captcha, result, _captcha_auto(data))
+        _record_captcha_attempt("login", captcha, result, _captcha_auto(data), board="")
     if result["ok"]:
         result = {"ok": True, "account": slot, **dc_write.account_fields(result["data"])}
     elif result["code"] == "login_needed":
@@ -1893,6 +1895,7 @@ def write_captcha_recognize():
     result = captcha_recognizer.recognized(kind, board, key)
     if result is None:
         return jsonify(ok=False, code="expired", message="문자 이미지를 다시 불러와 주세요."), 404
+    _record_low_confidence_captcha(kind, board, key, result)
     return jsonify(ok=True, kind=kind, board=board, key=key, **result)
 
 
@@ -1931,6 +1934,30 @@ def _record_rejected_captcha(op, board, sent_answer):
                                 image=stored["data"], content_type=stored["content_type"])
     except (OSError, ValueError, KeyError, TypeError):
         # 기록 실패가 쓰기·로그인 답을 막지 않는다.
+        pass
+
+
+_LOW_CAPTCHA_OPS = {"article": "write", "comment": "comment", "recommend": "upvote", "login": "login"}
+
+
+def _record_low_confidence_captcha(kind, board, key, result):
+    """확신도가 낮아 사용자가 직접 확인할 사진을 제출 전에 검토 목록에 모은다."""
+    try:
+        op = _LOW_CAPTCHA_OPS.get(kind)
+        if op is None or result.get("auto"):
+            return
+        stored = captcha_recognizer.lookup(kind, board, key)
+        if stored is None:
+            return
+        predicted = str(result.get("text") or "")[:captcha_failures.MAX_TEXT]
+        if not predicted:
+            return
+        captcha_failures.record(kind=kind, board=board, op=op, key=key, predicted=predicted,
+                                corrected=predicted,
+                                min_confidence=float(result.get("min_confidence") or 0.0),
+                                image=stored["data"], content_type=stored["content_type"], reason="low")
+    except (OSError, ValueError, KeyError, TypeError):
+        # 기록 실패가 확인 답을 막지 않는다.
         pass
 
 
@@ -1990,7 +2017,7 @@ def _write_result(op, board, kind, captcha_auto=False, **payload):
     answer = payload.get("captcha")
     if answer is None:
         answer = payload.get("pc")
-    _record_captcha_attempt(op, answer, result, captcha_auto)
+    _record_captcha_attempt(op, answer, result, captcha_auto, board=board)
     cause = result.pop("cause", "")
     # 디시가 준 결과 코드와 거절 사유만 남긴다. 닉네임·비밀번호·보안 문자 답은 남기지 않는다.
     # 운영 로그 수준이 WARNING이라 실패는 WARNING으로 남겨야 보인다.

@@ -130,6 +130,8 @@ def _valid_entry(entry):
         return False
     if "label" in entry and (not isinstance(entry["label"], str) or not 1 <= len(entry["label"]) <= MAX_TEXT):
         return False
+    if "reason" in entry and entry["reason"] not in ("rejected", "low"):
+        return False
     return True
 
 
@@ -222,8 +224,11 @@ def _mutate(change):
         return None
 
 
-def record(*, kind, board, op, key, predicted, corrected, min_confidence, image, content_type):
-    """거절된 답의 사진과 메타데이터를 저장하고 항목 id를 돌려준다."""
+def record(*, kind, board, op, key, predicted, corrected, min_confidence, image, content_type, reason="rejected"):
+    """검토할 사진과 메타데이터를 저장하고 항목 id를 돌려준다.
+
+    reason은 "rejected"(보낸 답이 거절됨) 또는 "low"(확신도가 낮아 제출 전에 모음)다.
+    """
     if len(image) > MAX_IMAGE_BYTES:
         raise ValueError("image too large")
     encoded = base64.b64encode(image).decode("ascii")
@@ -239,15 +244,43 @@ def record(*, kind, board, op, key, predicted, corrected, min_confidence, image,
         "min_confidence": round(float(min_confidence), 6),
         "image": encoded,
         "content_type": content_type,
+        "reason": reason,
     }
 
     def change(state):
         state["pending"] = [item for item in state["pending"]
-                            if not (item["key"] == key and item["kind"] == kind and item["board"] == board)]
+                            if not (item["key"] == key and item["kind"] == kind and item["board"] == board
+                                    and item.get("reason") == reason)]
         state["pending"].append(entry)
         return entry["id"]
 
     return _mutate(change)
+
+
+def resolve(*, kind, board, key, label):
+    """통과한 답으로 확신도 낮음 대기 항목을 라벨로 옮긴다. 옮길 항목이 없으면 False.
+
+    거절된 항목은 통과 뒤에도 사용자가 직접 확인하도록 대기에 남긴다.
+    """
+    if not isinstance(label, str) or not 1 <= len(label) <= MAX_TEXT:
+        raise ValueError("invalid label")
+
+    def change(state):
+        for index, item in enumerate(state["pending"]):
+            if (item["key"] == key and item["kind"] == kind and item["board"] == board
+                    and item.get("reason") == "low"):
+                saved = dict(item)
+                saved["label"] = label
+                saved["labeled_at"] = time.time_ns() // 1_000_000
+                state["pending"].pop(index)
+                state["labels"].append(saved)
+                return True
+        return False
+
+    result = _mutate(change)
+    if result is None:
+        return None
+    return bool(result)
 
 
 def record_attempt(*, passed=False, failed=False, auto=False, at=None):

@@ -79,16 +79,17 @@
         <p class="write-status is-error" role="status">정답을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.</p>
         {% endif %}
         {% if not pending %}
-        <p class="write-hint">검토할 사진이 없어요. 답이 거절되면 그 사진이 여기에 모여요.</p>
+        <p class="write-hint">검토할 사진이 없어요. 답이 거절되거나 확신도가 낮은 사진이 여기에 모여요.</p>
         {% else %}
         <p class="write-hint">사진을 보고 정답을 고쳐 저장하면 다음 학습 라벨로 남아요.</p>
         <ol class="captcha-review-list">
             {% for item in pending %}
             <li class="captcha-review-item" data-review-id="{{ item.id }}">
-                <img class="captcha-image" src="{{ url_for('main.write_captcha_review_image', item_id=item.id) }}" alt="거절된 글자 이미지" width="226" height="58" loading="lazy" decoding="async">
+                <img class="captcha-image" src="{{ url_for('main.write_captcha_review_image', item_id=item.id) }}" alt="검토할 글자 이미지" width="226" height="58" loading="lazy" decoding="async">
                 <dl class="captcha-review-meta">
                     <div><dt>예측</dt><dd class="captcha-review-prediction">{{ item.predicted }}</dd></div>
                     <div><dt>확신도</dt><dd>{{ "%.1f"|format(item.min_confidence * 100) }}%</dd></div>
+                    {% if item.reason == "low" %}<div><dt>상태</dt><dd>확신도 낮음</dd></div>{% endif %}
                     <div><dt class="sr-only">갤러리</dt><dd>{{ item.board or "계정 로그인" }}</dd></div>
                     {% if item.op != "login" %}<div><dt class="sr-only">작업</dt><dd>{{ {"write": "글쓰기", "modify": "글 수정", "comment": "댓글", "upvote": "추천", "downvote": "비추천"}.get(item.op, item.op) }}</dd></div>{% endif %}
                 </dl>
