@@ -1,4 +1,7 @@
 // PC 웹 추천. 워커(worker.mjs)가 불러 쓴다. DC 앱 API와 달리 PC 쿠키 세션을 쓴다.
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
 const MAX_IMAGE = 200 * 1024;
 const MAX_VIEW_BYTES = 2 * 1024 * 1024;
 const MAX_VOTE_BYTES = 64 * 1024;
@@ -10,6 +13,8 @@ const PC_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHT
 const PC_VIEW = { G: '/board/view/', M: '/mgallery/board/view/', MI: '/mini/board/view/' };
 const PC_SESSION_TTL = 5 * 60 * 1000;
 const PC_SESSION_MAX = 20;
+const PC_TIMEOUT_MS = 20000;
+const PC_HTTP_HELPER = fileURLToPath(new URL('./pc_http.py', import.meta.url));
 const pcSessions = new Map();
 
 function pcInput(input) {
@@ -29,12 +34,76 @@ function storeCookies(jar, response) {
   }
 }
 
+function runPcHelper(python, request, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const child = spawn(python, [PC_HTTP_HELPER], { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
+    const chunks = [];
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      if (error) reject(error); else resolve(value);
+    };
+    const onAbort = () => {
+      child.kill('SIGKILL');
+      finish(signal.reason ?? Object.assign(new Error('PC request aborted'), { name: 'AbortError' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    child.stdout.on('data', chunk => chunks.push(chunk));
+    child.on('error', () => finish(new Error('PC request failed')));
+    child.on('close', code => {
+      let output;
+      try {
+        output = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        output = null;
+      }
+      if (code !== 0) {
+        if (output?.error === 'timeout') return finish(Object.assign(new Error('PC request timed out'), { name: 'TimeoutError' }));
+        return finish(new Error('PC request failed'));
+      }
+      if (!output) return finish(new Error('PC request failed'));
+      finish(null, output);
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+async function pcHelperFetch(python, url, jar, headers, init, signal) {
+  const request = {
+    url,
+    method: (init.method || 'GET').toUpperCase(),
+    headers: Object.fromEntries(headers),
+    cookies: Object.fromEntries(jar),
+    body: init.body == null ? null : Buffer.from(String(init.body)).toString('base64'),
+    timeout: PC_TIMEOUT_MS / 1000,
+    proxy: process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '',
+  };
+  const output = await runPcHelper(python, request, signal);
+  const responseHeaders = new Headers();
+  for (const [name, value] of Object.entries(output.headers || {})) responseHeaders.set(name, value);
+  if (output.content_type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', output.content_type);
+  for (const line of output.set_cookie || []) responseHeaders.append('set-cookie', line);
+  const bytes = Buffer.from(output.body || '', 'base64');
+  responseHeaders.set('content-length', String(bytes.length));
+  return new Response([204, 205, 304].includes(output.status) ? null : bytes, { status: output.status, headers: responseHeaders });
+}
+
 async function pcFetch(url, jar, init = {}) {
   const headers = new Headers({ 'User-Agent': PC_UA, 'Accept-Language': 'ko-KR,ko;q=0.9', ...init.headers });
-  if (jar.size) headers.set('Cookie', [...jar].map(([name, value]) => name + '=' + value).join('; '));
-  const timeout = AbortSignal.timeout(20000);
-  const response = await fetch(url, { ...init, headers, redirect: 'manual',
-    signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout });
+  const timeout = AbortSignal.timeout(PC_TIMEOUT_MS);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  const python = process.env.MIRROR_DC_PC_PYTHON;
+  let response;
+  if (python) {
+    response = await pcHelperFetch(python, url, jar, headers, init, signal);
+  } else {
+    if (jar.size) headers.set('Cookie', [...jar].map(([name, value]) => name + '=' + value).join('; '));
+    response = await fetch(url, { ...init, headers, redirect: 'manual', signal });
+  }
   storeCookies(jar, response);
   return response;
 }

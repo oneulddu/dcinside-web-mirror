@@ -150,6 +150,84 @@ test('view and image reads cancel oversized chunked bodies without trusting Cont
   }
 });
 
+test('helper path sends one JSON request per call and keeps cookies across processes', async t => {
+  const { pcVoteCaptcha, pcVote } = await load();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = () => { throw new Error('fetch must not be used when the helper is configured'); };
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const python = path.join(require('node:os').tmpdir(), `pc-helper-${process.pid}.cjs`);
+  require('node:fs').writeFileSync(python, `#!/usr/bin/env node
+const fs = require('node:fs');
+const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+fs.appendFileSync(process.env.PC_HELPER_LOG, JSON.stringify(request) + '\\n');
+const b64 = buffer => Buffer.from(buffer).toString('base64');
+if (request.url.includes('/board/view/')) {
+  process.stdout.write(JSON.stringify({ status: 200, content_type: 'text/html; charset=utf-8',
+    headers: { 'content-type': 'text/html; charset=utf-8' }, set_cookie: ['ci_c=token123; path=/', 'PHPSESSID=sess; path=/'],
+    body: b64('<form id="_view_form_"><input type="hidden" name="e_s_n_o" value="xyz"></form>') }));
+} else if (request.url.includes('/kcaptcha/')) {
+  process.stdout.write(JSON.stringify({ status: 200, content_type: 'image/png', headers: { 'content-type': 'image/png' },
+    set_cookie: [], body: b64(Buffer.from(process.env.PC_HELPER_PNG, 'base64')) }));
+} else {
+  process.stdout.write(JSON.stringify({ status: 200, content_type: '', headers: {}, set_cookie: [], body: b64('true||12||3||true') }));
+}
+`, { mode: 0o755 });
+  t.after(() => require('node:fs').rmSync(python, { force: true }));
+  const log = path.join(require('node:os').tmpdir(), `pc-helper-${process.pid}.log`);
+  t.after(() => require('node:fs').rmSync(log, { force: true }));
+  process.env.MIRROR_DC_PC_PYTHON = python;
+  process.env.PC_HELPER_LOG = log;
+  process.env.PC_HELPER_PNG = palettePng().toString('base64');
+  process.env.HTTPS_PROXY = 'http://relay:secret@100.64.0.2:8899';
+  t.after(() => { for (const key of ['MIRROR_DC_PC_PYTHON', 'PC_HELPER_LOG', 'PC_HELPER_PNG', 'HTTPS_PROXY']) delete process.env[key]; });
+  const base = { gallery: 'ai_utilize', no: 126474, galltype: 'M', key: 'a'.repeat(16) };
+  const image = await pcVoteCaptcha(base);
+  assert.equal(image.content_type, 'image/png');
+  assert.equal(image.captcha, 'none');
+  const result = await pcVote({ gallery: 'ai_utilize', no: 126474, pc: { key: 'a'.repeat(16), code: ' ab12 ', galltype: 'M' } }, 'D');
+  assert.deepEqual(result, { result: true, count: 12 });
+  const sent = require('node:fs').readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(sent.length, 3);
+  assert.equal(sent[0].url, 'https://gall.dcinside.com/mgallery/board/view/?id=ai_utilize&no=126474');
+  assert.equal(sent[0].method, 'GET');
+  assert.equal(sent[0].proxy, 'http://relay:secret@100.64.0.2:8899');
+  assert.match(new Headers(sent[0].headers).get('user-agent'), /Chrome\/140/);
+  assert.equal(new Headers(sent[1].headers).get('referer'), sent[0].url);
+  assert.equal(sent[1].cookies.ci_c, 'token123');
+  assert.equal(sent[2].url, 'https://gall.dcinside.com/board/recommend/vote');
+  assert.equal(sent[2].method, 'POST');
+  assert.match(Buffer.from(sent[2].body, 'base64').toString('utf8'), /code_recommend=ab12/);
+  assert.match(Buffer.from(sent[2].body, 'base64').toString('utf8'), /ci_t=token123/);
+  assert.equal(sent[2].cookies.ai_utilize126474_Firstcheck_down, 'Y');
+  assert.equal(new Headers(sent[2].headers).get('x-requested-with'), 'XMLHttpRequest');
+});
+
+test('helper process is killed when the operation aborts', async t => {
+  const { pcVoteCaptcha } = await load();
+  const python = path.join(require('node:os').tmpdir(), `pc-helper-slow-${process.pid}.cjs`);
+  const pidFile = path.join(require('node:os').tmpdir(), `pc-helper-pid-${process.pid}`);
+  require('node:fs').writeFileSync(python, `#!/usr/bin/env node
+require('node:fs').writeFileSync(process.env.PC_HELPER_PID, String(process.pid));
+setTimeout(() => {}, 60000);
+`, { mode: 0o755 });
+  t.after(() => { require('node:fs').rmSync(python, { force: true }); require('node:fs').rmSync(pidFile, { force: true }); });
+  process.env.MIRROR_DC_PC_PYTHON = python;
+  process.env.PC_HELPER_PID = pidFile;
+  t.after(() => { delete process.env.MIRROR_DC_PC_PYTHON; delete process.env.PC_HELPER_PID; });
+  const operation = new AbortController();
+  const pending = pcVoteCaptcha({ gallery: 'g', no: 1, galltype: 'G', key: 'd'.repeat(16) }, operation.signal);
+  const deadline = Date.now() + 3000;
+  while (!require('node:fs').existsSync(pidFile) && Date.now() < deadline) await new Promise(r => setTimeout(r, 20));
+  operation.abort(new Error('operation expired'));
+  await assert.rejects(pending, /operation expired/);
+  const pid = Number(require('node:fs').readFileSync(pidFile, 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 50 && alive; i += 1) {
+    try { process.kill(pid, 0); await new Promise(r => setTimeout(r, 20)); } catch { alive = false; }
+  }
+  assert.equal(alive, false);
+});
+
 test('PC view and image share the operation deadline', async t => {
   const {pcVoteCaptcha} = await load();
   const operation = new AbortController();

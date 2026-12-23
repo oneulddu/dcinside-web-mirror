@@ -17,6 +17,7 @@ import selectors
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -458,6 +459,7 @@ def worker_env(state, proxy=None):
     """Worker environment. With a proxy, every worker request (DC and app_id issuance) goes through it."""
     env = {key: value for key, value in os.environ.items() if key in _WORKER_ENV or key.startswith("LC_")}
     env["MIRROR_DC_APP_STATE"] = state
+    env["MIRROR_DC_PC_PYTHON"] = sys.executable
     if proxy:
         env.update(NODE_USE_ENV_PROXY="1", HTTPS_PROXY=proxy, HTTP_PROXY=proxy)
     return env

@@ -1797,9 +1797,61 @@ def test_worker_env_routes_only_worker_through_relay(monkeypatch):
     plain = service.worker_env("/state.json")
     assert not {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "NODE_USE_ENV_PROXY"} & plain.keys()
     assert plain["MIRROR_DC_APP_STATE"] == "/state.json"
+    import sys
+    assert plain["MIRROR_DC_PC_PYTHON"] == sys.executable
     assert not {"FLASK_SECRET_KEY", "MIRROR_WRITE_KEY", "NODE_AUTH_TOKEN", "MIRROR_DC_UNUSED"} & plain.keys()
     assert all(plain[key] == "sentinel" for key in (
         "LC_TIME", "NODE_EXTRA_CA_CERTS", "MIRROR_DC_LOGIN_ID_2", "MIRROR_DC_LOGIN_PASSWORD_2"))
+
+
+def test_pc_http_helper_returned_json_and_manual_redirect(monkeypatch):
+    import http.server
+    import os
+    import subprocess
+    import sys
+
+    pytest.importorskip("curl_cffi")
+    seen = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            length = int(self.headers.get("content-length", "0"))
+            seen.update(method="POST", path=self.path, body=self.rfile.read(length).decode(),
+                        cookie=self.headers.get("cookie"), ua=self.headers.get("user-agent"))
+            self.send_response(302)
+            self.send_header("Location", "/next")
+            self.send_header("Set-Cookie", "ci_c=tok; Path=/")
+            self.send_header("Set-Cookie", "other=1; Path=/")
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"moved")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        request = {"url": f"http://127.0.0.1:{server.server_address[1]}/board/recommend/vote",
+                   "method": "POST", "headers": {"User-Agent": "TestUA", "Content-Type": "application/x-www-form-urlencoded"},
+                   "cookies": {"a": "b"}, "body": base64.b64encode(b"x=1&y=2").decode(),
+                   "timeout": 5, "proxy": ""}
+        helper = Path(__file__).resolve().parents[1] / "dc_app" / "pc_http.py"
+        result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request),
+                                capture_output=True, text=True, timeout=20, env=os.environ.copy())
+        assert result.returncode == 0, result.stderr
+        output = json.loads(result.stdout)
+        assert output["status"] == 302
+        assert output["content_type"] == "text/plain; charset=utf-8"
+        assert output["headers"]["location"] == "/next"
+        assert output["set_cookie"] == ["ci_c=tok; Path=/", "other=1; Path=/"]
+        assert base64.b64decode(output["body"]) == b"moved"
+        assert seen == {"method": "POST", "path": "/board/recommend/vote", "body": "x=1&y=2",
+                        "cookie": "a=b", "ua": "TestUA"}
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 @pytest.mark.parametrize("path", ["/write", "/read/vote"])
