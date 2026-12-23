@@ -192,6 +192,9 @@ if (request.url.includes('/board/view/')) {
   assert.equal(sent[0].method, 'GET');
   assert.equal(sent[0].proxy, 'http://relay:secret@100.64.0.2:8899');
   assert.match(new Headers(sent[0].headers).get('user-agent'), /Chrome\/140/);
+  assert.equal(sent[0].limit, 2 * 1024 * 1024);
+  assert.equal(sent[1].limit, 200 * 1024);
+  assert.equal(sent[2].limit, 64 * 1024);
   assert.equal(new Headers(sent[1].headers).get('referer'), sent[0].url);
   assert.equal(sent[1].cookies.ci_c, 'token123');
   assert.equal(sent[2].url, 'https://gall.dcinside.com/board/recommend/vote');
@@ -226,6 +229,41 @@ setTimeout(() => {}, 60000);
     try { process.kill(pid, 0); await new Promise(r => setTimeout(r, 20)); } catch { alive = false; }
   }
   assert.equal(alive, false);
+});
+
+test('helper path rejects bodies over the per-request limit without transferring them', async t => {
+  const { pcVoteCaptcha } = await load();
+  const python = path.join(require('node:os').tmpdir(), `pc-helper-large-${process.pid}.cjs`);
+  require('node:fs').writeFileSync(python, `#!/usr/bin/env node
+const fs = require('node:fs');
+const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify({ status: 200, content_type: request.url.includes('/kcaptcha/') ? 'image/png' : 'text/html',
+  headers: {}, set_cookie: [], error: 'too_large' }));
+`, { mode: 0o755 });
+  t.after(() => require('node:fs').rmSync(python, { force: true }));
+  process.env.MIRROR_DC_PC_PYTHON = python;
+  t.after(() => { delete process.env.MIRROR_DC_PC_PYTHON; });
+  await assert.rejects(pcVoteCaptcha({ gallery: 'g', no: 1, galltype: 'G', key: 'e'.repeat(16) }), /too large/);
+});
+
+test('helper path rejects oversized captcha images too', async t => {
+  const { pcVoteCaptcha } = await load();
+  const python = path.join(require('node:os').tmpdir(), `pc-helper-bigimg-${process.pid}.cjs`);
+  require('node:fs').writeFileSync(python, `#!/usr/bin/env node
+const fs = require('node:fs');
+const request = JSON.parse(fs.readFileSync(0, 'utf8'));
+const b64 = buffer => Buffer.from(buffer).toString('base64');
+if (request.url.includes('/board/view/')) {
+  process.stdout.write(JSON.stringify({ status: 200, content_type: 'text/html', headers: {}, set_cookie: ['ci_c=t'],
+    body: b64('<form id="_view_form_"></form>') }));
+} else {
+  process.stdout.write(JSON.stringify({ status: 200, content_type: 'image/png', headers: {}, set_cookie: [], error: 'too_large' }));
+}
+`, { mode: 0o755 });
+  t.after(() => require('node:fs').rmSync(python, { force: true }));
+  process.env.MIRROR_DC_PC_PYTHON = python;
+  t.after(() => { delete process.env.MIRROR_DC_PC_PYTHON; });
+  await assert.rejects(pcVoteCaptcha({ gallery: 'g', no: 1, galltype: 'G', key: 'f'.repeat(16) }), /too large/);
 });
 
 test('PC view and image share the operation deadline', async t => {

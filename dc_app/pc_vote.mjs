@@ -37,7 +37,9 @@ function storeCookies(jar, response) {
 function runPcHelper(python, request, signal) {
   return new Promise((resolve, reject) => {
     if (signal.aborted) return reject(signal.reason);
-    const child = spawn(python, [PC_HTTP_HELPER], { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
+    const env = Object.fromEntries(Object.entries(process.env)
+      .filter(([key]) => !/^MIRROR_DC_LOGIN_(ID|PASSWORD)/.test(key)));
+    const child = spawn(python, [PC_HTTP_HELPER], { stdio: ['pipe', 'pipe', 'ignore'], env });
     const chunks = [];
     let settled = false;
     const finish = (error, value) => {
@@ -81,8 +83,17 @@ async function pcHelperFetch(python, url, jar, headers, init, signal) {
     body: init.body == null ? null : Buffer.from(String(init.body)).toString('base64'),
     timeout: PC_TIMEOUT_MS / 1000,
     proxy: process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '',
+    limit: init.limit ?? null,
   };
   const output = await runPcHelper(python, request, signal);
+  if (output.error === 'too_large') {
+    const responseHeaders = new Headers();
+    for (const [name, value] of Object.entries(output.headers || {})) responseHeaders.set(name, value);
+    if (output.content_type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', output.content_type);
+    for (const line of output.set_cookie || []) responseHeaders.append('set-cookie', line);
+    responseHeaders.set('content-length', String((init.limit ?? 0) + 1));
+    return new Response(null, { status: output.status, headers: responseHeaders });
+  }
   const responseHeaders = new Headers();
   for (const [name, value] of Object.entries(output.headers || {})) responseHeaders.set(name, value);
   if (output.content_type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', output.content_type);
@@ -102,7 +113,8 @@ async function pcFetch(url, jar, init = {}) {
     response = await pcHelperFetch(python, url, jar, headers, init, signal);
   } else {
     if (jar.size) headers.set('Cookie', [...jar].map(([name, value]) => name + '=' + value).join('; '));
-    response = await fetch(url, { ...init, headers, redirect: 'manual', signal });
+    const { limit, ...fetchInit } = init;
+    response = await fetch(url, { ...fetchInit, headers, redirect: 'manual', signal });
   }
   storeCookies(jar, response);
   return response;
@@ -203,14 +215,14 @@ function prunePcSessions() {
 export async function pcVoteCaptcha(input, signal) {
   pcInput(input);
   const jar = new Map();
-  const view = await pcFetch(pcViewUrl(input), jar, { signal });
+  const view = await pcFetch(pcViewUrl(input), jar, { signal, limit: MAX_VIEW_BYTES });
   if (view.status !== 200) {
     await view.body?.cancel();
     throw Object.assign(new Error('PC view unavailable'), { name: 'HTTPError', status: view.status });
   }
   const { fields, captcha } = parseViewForm((await readBytes(view, MAX_VIEW_BYTES)).toString('utf8'), input.no);
   const query = new URLSearchParams({ gall_id: input.gallery, kcaptcha_type: 'recommend', time: String(Date.now()), _GALLTYPE_: input.galltype });
-  const response = await pcFetch(PC_HOST + '/kcaptcha/image_v3/?' + query, jar, { signal, headers: { Referer: pcViewUrl(input) } });
+  const response = await pcFetch(PC_HOST + '/kcaptcha/image_v3/?' + query, jar, { signal, limit: MAX_IMAGE, headers: { Referer: pcViewUrl(input) } });
   const contentType = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
   if (response.status !== 200 || !/^image\/[a-z0-9.+-]+$/.test(contentType)) {
     await response.body?.cancel();
@@ -239,7 +251,7 @@ export async function pcVote(input, mode, signal) {
   const body = new URLSearchParams(session.fields);
   for (const [name, value] of Object.entries({ ci_t: token, id: input.gallery, no: String(input.no), mode, code_recommend: pc.code.trim(), _GALLTYPE_: session.galltype, link_id: input.gallery })) body.append(name, value);
   const response = await pcFetch(PC_HOST + '/board/recommend/vote', session.jar, {
-    method: 'POST', signal,
+    method: 'POST', signal, limit: MAX_VOTE_BYTES,
     body,
     headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest', Origin: PC_HOST, Referer: pcViewUrl(session) },
   });

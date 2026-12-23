@@ -1849,6 +1849,13 @@ def test_pc_http_helper_returned_json_and_manual_redirect(monkeypatch):
         assert base64.b64decode(output["body"]) == b"moved"
         assert seen == {"method": "POST", "path": "/board/recommend/vote", "body": "x=1&y=2",
                         "cookie": "a=b", "ua": "TestUA"}
+        request["limit"] = 4
+        result = subprocess.run([sys.executable, str(helper)], input=json.dumps(request),
+                                capture_output=True, text=True, timeout=20, env=os.environ.copy())
+        assert result.returncode == 0, result.stderr
+        output = json.loads(result.stdout)
+        assert output["error"] == "too_large"
+        assert "body" not in output
     finally:
         server.shutdown()
         server.server_close()
