@@ -503,6 +503,7 @@
             }
             body.captcha_key = answer.key;
             body.captcha_code = answer.code;
+            body.captcha_auto = answer.auto === true;
         }
         if (!account) {
             saveIdentity();

@@ -141,6 +141,43 @@ test("account login page-load captcha only fills; explicit submit then auto subm
     assert.equal(h.requests.length, 2, "auto submit after explicit submit");
     assert.equal(h.requests[1].url, "/write/account/login");
     assert.equal(h.requests[1].body.captcha.code, "b3큐");
+    assert.equal(h.requests[1].body.captcha_auto, true);
+});
+
+test("account login retry clears auto so the edited manual resubmit is manual", async () => {
+    let form;
+    const h = formHarness("account_login.js", {
+        setup(node, ctx) {
+            form = node("account-1");
+            form.attrs = { "data-account": "1" };
+            for (const id of ["status", "otp-field", "otp", "otp-error", "submit",
+                "captcha", "captcha-image", "captcha-code", "captcha-refresh", "captcha-error"]) node("account-1-" + id);
+            node("account-1-captcha").hidden = true;
+            node("account-1-captcha-error").hidden = true;
+            node("account-1-otp-field").hidden = true;
+            ctx.document.querySelectorAll = () => [form];
+        }
+    });
+    h.respondWith({ status: 200, payload: { ok: false, code: "login_needed", reason: "captcha",
+        captcha_key: "0123456789abcdef", message: "문자를 입력해 주세요." } });
+    h.node("account-1").fire("submit");
+    await flush();
+    assert.equal(h.requests.length, 1);
+    h.nextRecognize({ ok: true, text: "b3큐", auto: true });
+    h.respondWith({ status: 429, payload: { ok: false, code: "retry", retry_after: 3, message: "잠시 후 다시 시도해 주세요." } });
+    h.node("account-1-captcha-image").fire("load");
+    await flush();
+    assert.equal(h.requests.length, 2, "auto submits the recognized answer");
+    assert.equal(h.requests[1].body.captcha_auto, true);
+    h.timers[h.timers.length - 1]();
+    h.node("account-1-captcha-code").value = "fixed";
+    h.respondWith({ status: 200, payload: { ok: false, code: "login_needed", reason: "captcha",
+        captcha_key: "0123456789abcdef" } });
+    h.node("account-1").fire("submit");
+    await flush();
+    assert.equal(h.requests.length, 3);
+    assert.equal(h.requests[2].body.captcha.code, "fixed");
+    assert.equal(h.requests[2].body.captcha_auto, false);
 });
 
 test("write form auto submits only once across repeated captcha requirements", async () => {
@@ -159,6 +196,7 @@ test("write form auto submits only once across repeated captcha requirements", a
     await flush();
     assert.equal(h.node("write-captcha-code").value, "next1");
     assert.equal(h.requests.length, 2, "second requirement only fills");
+    assert.equal(h.requests[1].body.captcha_auto, true);
 });
 
 test("write form does not auto submit when nickname or password changes while recognition is pending", async () => {
@@ -274,6 +312,21 @@ test("low confidence and PC vote only fill or skip", async () => {
     await new Promise(r => setImmediate(r));
     assert.equal(h.calls.length, before);
     assert.equal(submits, 0);
+});
+
+test("manual answer is marked as not auto", async () => {
+    const h = formHarness("comment_form.js");
+    h.respondWith({ status: 200, payload: { ok: false, code: "captcha_required",
+        captcha: { key: "aaaaaaaaaaaaaaaa", image_url: "/write/captcha?kind=comment&board=test&key=aaaaaaaaaaaaaaaa" } } });
+    h.nextRecognize({ ok: true, text: "manual1", auto: false });
+    h.node("comment-form").fire("submit");
+    await flush();
+    h.node("comment-captcha-image").fire("load");
+    await flush();
+    h.node("comment-captcha-code").value = "manual1";
+    h.node("comment-form").fire("submit");
+    await flush();
+    assert.equal(h.requests[1].body.captcha_auto, false);
 });
 
 test("late recognition for an old key is ignored and image errors block answers", async () => {

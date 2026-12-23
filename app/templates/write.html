@@ -16,6 +16,7 @@
             {% else %}
             <h1 id="write-title">글쓰기</h1>
             <p class="board-head-note" id="write-mode-note">유동닉으로 올라가요. 서버 IP로 기록돼요.</p>
+            <p class="write-hint">통과율과 거절된 사진은 <a href="{{ url_for('main.write_captcha_review') }}" target="_blank" rel="noopener">글자 확인 현황(새 창)</a>에서 봐요.</p>
             {% endif %}
         </div>
     </div>

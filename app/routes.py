@@ -1353,6 +1353,28 @@ def _write_captcha_answer(data):
     return {"key": key, "code": code.strip()}
 
 
+def _captcha_auto(data):
+    return isinstance(data, dict) and data.get("captcha_auto") is True
+
+
+def _record_captcha_attempt(op, answer, result, auto=False):
+    if not isinstance(answer, dict) or not answer.get("key") or not answer.get("code"):
+        return
+    kind = _rejected_captcha_kind(op)
+    if kind is None:
+        return
+    if result.get("code") == "login_needed" and result.get("reason") == "captcha" and op != "login":
+        return
+    passed = result.get("ok") is True
+    failed = (result.get("code") == "captcha_required"
+              or (result.get("code") == "login_needed" and result.get("reason") == "captcha"))
+    try:
+        captcha_failures.record_attempt(passed=passed, failed=failed, auto=auto)
+    except (OSError, ValueError, KeyError, TypeError):
+        # 통계 기록 실패가 쓰기·로그인 답을 막지 않는다.
+        pass
+
+
 def _write_json_request():
     if not request.is_json:
         return None
@@ -1431,6 +1453,8 @@ def write_account_login():
         except ValueError:
             return _write_invalid("captcha", "보안 코드를 1~10자로 입력해 주세요.")
     result, status = dc_write.perform("account_login", account=slot, otp=otp, captcha=captcha)
+    if captcha is not None:
+        _record_captcha_attempt("login", captcha, result, _captcha_auto(data))
     if result["ok"]:
         result = {"ok": True, "account": slot, **dc_write.account_fields(result["data"])}
     elif result["code"] == "login_needed":
@@ -1572,6 +1596,7 @@ def write():
         captcha = _write_captcha_answer(data)
     except ValueError:
         return _write_invalid("captcha", "보안 코드를 1~10자로 입력해 주세요.")
+    captcha_auto = _captcha_auto(data)
     try:
         with dc_write.prepared_images(files) as images, dc_write.prepared_videos(video_files) as videos:
             if videos and sum(os.path.getsize(item["path"]) for item in images + videos) > dc_write.LIMITS["upload_total_bytes"]:
@@ -1580,7 +1605,8 @@ def write():
                                  session={"type": "login", "account": slot} if account else {"type": "anonymous", "nickname": values["nickname"], "password": values["password"]},
                                  subject=values["subject"], body=values["body"],
                                  head={"no": int(head_id), "name": head_name} if head_id is not None else None,
-                                 captcha=captcha, images=images, image_position=image_position,
+                                 captcha=captcha, captcha_auto=captcha_auto,
+                                 images=images, image_position=image_position,
                                  **extra, **({"videos": videos} if videos else {}),
                                  **({"no": int(data["pid"]), "fingerprint": data["fingerprint"].lower()} if modifying else {}),
                                  **({"blocks": blocks} if blocks is not None else {}))
@@ -1659,6 +1685,7 @@ def read_vote():
         captcha = _write_captcha_answer(data)
     except ValueError:
         return _write_invalid("captcha", "보안 코드를 1~10자로 입력해 주세요.")
+    captcha_auto = _captcha_auto(data)
     direction = data.get("direction", "up")
     if direction not in ("up", "down"):
         return _write_invalid("direction", "추천 또는 비추천을 골라 주세요.")
@@ -1668,11 +1695,13 @@ def read_vote():
         return jsonify(ok=False, code="rejected", reason="down_disabled", message="이 갤러리는 비추천을 받지 않아요.")
     op = "upvote" if direction == "up" else "downvote"
     if account:
-        return _write_result(op, board, kind, no=int(pid), captcha=captcha, session={"type": "login", "account": slot})
+        return _write_result(op, board, kind, no=int(pid), captcha=captcha,
+                             session={"type": "login", "account": slot}, captcha_auto=captcha_auto)
     gall_type = _pc_gall_type(kind)
     if captcha and gall_type:
-        return _write_result(op, board, kind, no=int(pid), captcha=None, pc=dict(captcha, galltype=gall_type))
-    return _write_result(op, board, kind, no=int(pid), captcha=captcha)
+        return _write_result(op, board, kind, no=int(pid), captcha=None, pc=dict(captcha, galltype=gall_type),
+                             captcha_auto=captcha_auto)
+    return _write_result(op, board, kind, no=int(pid), captcha=captcha, captcha_auto=captcha_auto)
 
 
 # 답글 대상의 디시 아이디. 유동(IP 앞자리)이나 알 수 없는 값은 빈 값으로 보낸다(디시 앱과 같다).
@@ -1760,6 +1789,7 @@ def read_comment():
     except ValueError:
         return _write_invalid("captcha", "보안 코드를 1~10자로 입력해 주세요.")
     return _write_result("comment", board, kind, no=int(pid), content=content, parent=parent, mention=mention, captcha=captcha,
+                         captcha_auto=_captcha_auto(data),
                          session={"type": "login", "account": slot} if account else {"type": "anonymous", "nickname": nickname, "password": password})
 
 
@@ -1910,9 +1940,12 @@ def _record_rejected_captcha(op, board, sent_answer):
 
 @bp.route("/write/captcha/review")
 def write_captcha_review():
+    stats = captcha_failures.summary()
     return render_template("write_captcha_review.html",
                            pending=captcha_failures.pending(),
-                           labeled=len(captcha_failures.labels()),
+                           labeled=stats["labeled"],
+                           stats=stats,
+                           recent_labels=captcha_failures.labels()[-10:][::-1],
                            saved=request.args.get("saved") == "1")
 
 
@@ -1956,8 +1989,12 @@ def write_captcha_review_image(item_id):
     return response
 
 
-def _write_result(op, board, kind, **payload):
+def _write_result(op, board, kind, captcha_auto=False, **payload):
     result, status = dc_write.perform(op, gallery=board, **payload)
+    answer = payload.get("captcha")
+    if answer is None:
+        answer = payload.get("pc")
+    _record_captcha_attempt(op, answer, result, captcha_auto)
     cause = result.pop("cause", "")
     # 디시가 준 결과 코드와 거절 사유만 남긴다. 닉네임·비밀번호·보안 문자 답은 남기지 않는다.
     # 운영 로그 수준이 WARNING이라 실패는 WARNING으로 남겨야 보인다.

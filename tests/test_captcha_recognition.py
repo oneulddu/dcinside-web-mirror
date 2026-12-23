@@ -1,4 +1,5 @@
 import base64
+import json
 import shutil
 import stat
 import subprocess
@@ -275,6 +276,154 @@ def test_review_and_recognize_gates(setup):
     assert fresh.get("/write/captcha/review").status_code == 404
     assert fresh.get("/write/captcha/recognize?kind=login&key=" + KEY).status_code == 404
     assert manager.calls == []
+
+
+def test_captcha_attempt_counts_and_review_summary(setup):
+    _, client, manager, state_path, _ = setup
+    query = load_captcha(client)
+    assert client.get("/write/captcha/recognize?" + query).json["text"] == "b3큐"
+    body = {"board": "programming", "subject": "제목", "body": "본문",
+            "nickname": "ㅇㅇ", "password": "pw", "captcha_key": KEY, "captcha_code": "b3쿠",
+            "captcha_auto": True}
+    manager.result = {"ok": False, "error": {"name": "CaptchaRequiredError", "cause": ""}}
+    assert client.post("/write", json=body, headers=ORIGIN).json["code"] == "captcha_required"
+    service._last_success.clear()
+    manager.result = {"ok": True, "data": {"result": True, "no": 321}}
+    assert client.post("/write", json={**body, "captcha_code": "b3큐", "captcha_auto": False},
+                       headers=ORIGIN).json["ok"] is True
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 2 and stats["total"]["passed"] == 1
+    assert stats["total"]["failed"] == 1 and stats["total"]["pass_rate"] == 50.0
+    assert stats["total"]["auto"] == 1 and stats["total"]["auto_passed"] == 0
+    assert stats["total"]["manual"] == 1
+    assert stats["today"]["requests"] == 2 and stats["today"]["passed"] == 1
+    assert stats["pending"] == 1 and stats["labeled"] == 0
+    item = _with_app(setup, captcha_failures.pending)[0]
+    assert client.post("/write/captcha/review/save", data={"id": item["id"], "value": "b3큐"},
+                       headers=ORIGIN).status_code == 303
+    html = client.get("/write/captcha/review").get_data(as_text=True)
+    assert "글자 확인 현황" in html and "전체 요청" in html and "통과율" in html
+    assert "50.0%" in html and "자동 제출" in html and "직접 입력" in html
+    assert "저장 라벨" in html and "최근 저장한 라벨" in html and "b3큐" in html
+    assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+    assert client.get("/write?board=programming").status_code == 200
+    write_html = client.get("/write?board=programming").get_data(as_text=True)
+    assert 'href="/write/captcha/review"' in write_html
+
+
+@pytest.mark.parametrize("kind,extra", [(None, {}), ("minor", {"kind": "minor"}), ("mini", {"kind": "mini"})])
+def test_pc_vote_captcha_attempts_are_counted(setup, kind, extra):
+    _, client, manager, _, _ = setup
+    manager.result = {"ok": False, "error": {"name": "CaptchaRequiredError", "cause": ""}}
+    rejected = client.post("/read/vote", json={
+        "board": "programming", "pid": 123, "captcha_key": KEY, "captcha_code": "wrong",
+        "captcha_auto": True, **extra}, headers=ORIGIN)
+    assert rejected.json["code"] == "captcha_required"
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 1 and stats["total"]["failed"] == 1
+    assert stats["total"]["auto"] == 1 and stats["total"]["auto_passed"] == 0
+    service._last_success.clear()
+    manager.result = {"ok": True, "data": {"result": True, "count": 4}}
+    passed = client.post("/read/vote", json={
+        "board": "programming", "pid": 123, "captcha_key": KEY, "captcha_code": "right",
+        "captcha_auto": False, **extra}, headers=ORIGIN)
+    assert passed.json == {"ok": True, "message": "추천했어요."}
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 2 and stats["total"]["passed"] == 1
+    assert stats["total"]["failed"] == 1 and stats["total"]["manual"] == 1
+    assert stats["total"]["pass_rate"] == 50.0
+
+
+def test_blocked_account_captcha_answer_is_not_counted(setup):
+    _, client, manager, _, _ = setup
+    manager.result = {"ok": False, "error": {"name": "LoginNeeded", "reason": "captcha", "sent": False,
+                                            "captcha_key": "f" * 16}}
+    response = client.post("/read/comment", json={
+        "board": "programming", "pid": 123, "mode": "account", "account": "1",
+        "content": "댓글", "captcha_key": KEY, "captcha_code": "wrong"}, headers=ORIGIN)
+    assert response.json["code"] == "login_needed" and response.json["reason"] == "captcha"
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 0 and stats["total"]["failed"] == 0
+
+
+def test_login_captcha_counts_only_when_answer_sent(setup):
+    _, client, manager, _, _ = setup
+    manager.result = {"ok": False, "error": {"name": "LoginNeeded", "reason": "captcha", "sent": False,
+                                            "captcha_key": "f" * 16}}
+    assert client.post("/write/account/login", json={}, headers=ORIGIN).json["reason"] == "captcha"
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 0 and stats["total"]["failed"] == 0
+    manager.result = {"ok": False, "error": {"name": "LoginNeeded", "reason": "captcha", "sent": False,
+                                            "captcha_key": "f" * 16}}
+    response = client.post("/write/account/login",
+                           json={"captcha": {"key": KEY, "code": "wrong"}, "captcha_auto": True},
+                           headers=ORIGIN)
+    assert response.json["reason"] == "captcha"
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["requests"] == 1 and stats["total"]["failed"] == 1
+    assert stats["total"]["auto"] == 1 and stats["total"]["auto_passed"] == 0
+    manager.result = {"ok": True, "data": {"result": True, "logged_in": True, "name": "닉"}}
+    assert client.post("/write/account/login",
+                       json={"captcha": {"key": KEY, "code": "right"}}, headers=ORIGIN).json["ok"] is True
+    stats = _with_app(setup, captcha_failures.summary)
+    assert stats["total"]["passed"] == 1 and stats["total"]["manual"] == 1
+
+
+def test_legacy_state_without_counts_and_day_limit(setup):
+    app, client, _, state_path, png = setup
+    item_id = "0123456789abcdef"
+    legacy = {"pending": [], "labels": [{
+        "id": item_id, "at": 1, "kind": "article", "board": "programming", "op": "write",
+        "key": KEY, "predicted": "ab", "corrected": "cd", "min_confidence": 0.9,
+        "image": base64.b64encode(png).decode(), "content_type": "image/png", "label": "ab"}]}
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(legacy), encoding="utf-8")
+    with app.app_context():
+        stats = captcha_failures.summary()
+        assert stats["total"]["requests"] == 0 and stats["labeled"] == 1
+        assert captcha_failures.labels()[0]["label"] == "ab"
+        for day in range(40):
+            captcha_failures.record_attempt(passed=day % 2 == 0, failed=day % 2 == 1, at=day * 86400)
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+        assert len(state["counts"]["days"]) == captcha_failures.MAX_DAYS
+        assert state["counts"]["total"]["requests"] == 40
+    html = client.get("/write/captcha/review").get_data(as_text=True)
+    assert "40건" in html and "20건" in html
+
+
+def test_state_corrupt_resets_counts_and_preserves_file(setup):
+    app, _, _, state_path, _ = setup
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{broken", encoding="utf-8")
+    with app.app_context():
+        assert captcha_failures.summary()["total"]["requests"] == 0
+        captcha_failures.record_attempt(passed=True)
+        assert captcha_failures.summary()["total"]["passed"] == 1
+    assert state_path.with_name(state_path.name + ".corrupt").read_bytes() == b"{broken"
+    assert stat.S_IMODE(state_path.stat().st_mode) == 0o600
+
+
+def test_inconsistent_counts_are_repaired(setup):
+    app, _, _, state_path, _ = setup
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({
+        "pending": [], "labels": [], "counts": {
+            "total": {"requests": 2, "passed": 1, "failed": 5, "auto": 5, "auto_passed": 3},
+            "days": {captcha_failures._day_key(): {"requests": 1, "passed": 2, "failed": 0, "auto": 2, "auto_passed": 2}},
+        }}), encoding="utf-8")
+    with app.app_context():
+        stats = captcha_failures.summary()
+        assert stats["total"] == {"requests": 2, "passed": 1, "failed": 1, "auto": 2,
+                                  "auto_passed": 1, "manual": 0, "pass_rate": 50.0}
+        assert stats["today"]["requests"] == 1 and stats["today"]["passed"] == 1
+        assert stats["today"]["auto"] == 1 and stats["today"]["auto_passed"] == 1
+        captcha_failures.record_attempt(passed=True)
+        saved = json.loads(state_path.read_text(encoding="utf-8"))
+        saved = saved["counts"]["total"]
+        assert saved["passed"] + saved["failed"] <= saved["requests"]
+        assert saved["auto"] <= saved["requests"]
+        assert saved["auto_passed"] <= saved["auto"] and saved["auto_passed"] <= saved["passed"]
+    assert not state_path.with_name(state_path.name + ".corrupt").exists()
 
 
 def test_browser_captcha_auto_submit_contract():

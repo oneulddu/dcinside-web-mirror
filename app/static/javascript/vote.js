@@ -195,6 +195,7 @@
             }
             body.captcha_key = answer.key;
             body.captcha_code = answer.code;
+            body.captcha_auto = answer.auto === true;
         }
         state.sending = direction;
         state.sentAnswer = Boolean(answer);

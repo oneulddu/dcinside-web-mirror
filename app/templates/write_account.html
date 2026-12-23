@@ -17,6 +17,7 @@
         <div class="page-head-copy">
             <h1 id="account-title">디시 계정</h1>
             <p class="board-head-note">글·댓글을 디시 계정으로 쓸 때 쓰는 로그인이에요. 아이디와 비밀번호는 서버 설정에서만 읽어요.{% if slots|length > 1 %} 두 계정의 로그인은 10초 간격으로 할 수 있어요.{% endif %}</p>
+            <p class="write-hint">통과율과 거절된 사진은 <a href="{{ url_for('main.write_captcha_review') }}">글자 확인 현황</a>에서 봐요.</p>
         </div>
     </div>
     {% if not ok or not slots %}

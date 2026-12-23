@@ -35,13 +35,15 @@ class FakeManager:
 
 
 @pytest.fixture
-def setup(monkeypatch):
+def setup(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("MIRROR_DC_LOGIN_ID", "test-slot-one")
     monkeypatch.setenv("MIRROR_DC_LOGIN_PASSWORD", "test-password")
     monkeypatch.delenv("MIRROR_DC_LOGIN_ID_2", raising=False)
     monkeypatch.delenv("MIRROR_DC_LOGIN_PASSWORD_2", raising=False)
     app = create_app()
-    app.config.update(TESTING=True, WRITE_KEY="비밀-key", SECRET_KEY="test-secret")
+    state_path = tmp_path_factory.mktemp("captcha-state") / "captcha_failures.json"
+    app.config.update(TESTING=True, WRITE_KEY="비밀-key", SECRET_KEY="test-secret",
+                      CAPTCHA_STATE=str(state_path))
     manager = FakeManager()
     monkeypatch.setattr(service, "get_manager", lambda: manager)
     monkeypatch.setattr(service, "_unlock_failures", service.deque())
@@ -430,6 +432,21 @@ def test_vote_options_failure_is_not_cached(setup, result):
     assert client.get("/read/vote/options?board=programming&pid=1").status_code == 503
     manager.vote_info_result = {"ok": True, "data": {"down": True, "captcha": False}}
     assert client.get("/read/vote/options?board=programming&pid=1").json == {"ok": True, "down": True, "captcha": False}
+
+
+def test_fake_worker_captcha_state_is_isolated(setup):
+    app, client, manager, _ = setup
+    instance_state = Path(app.instance_path) / "captcha_failures.json"
+    before = instance_state.read_bytes() if instance_state.exists() else None
+    unlock(client)
+    manager.result = {"ok": False, "error": {"name": "CaptchaRequiredError", "cause": "보안 코드 입력"}}
+    response = post(client, captcha_key="a" * 16, captcha_code="answer")
+    assert response.status_code == 200 and response.json["code"] == "captcha_required"
+    after = instance_state.read_bytes() if instance_state.exists() else None
+    assert after == before
+    state = json.loads(Path(app.config["CAPTCHA_STATE"]).read_text(encoding="utf-8"))
+    assert state["counts"]["total"]["requests"] == 1
+    assert state["counts"]["total"]["failed"] == 1
 
 
 @pytest.mark.parametrize("path,kind", [("/write", "article"), ("/read/vote", "recommend")])

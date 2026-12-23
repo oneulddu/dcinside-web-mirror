@@ -479,6 +479,9 @@
                 load(String(captcha.key), url && url.indexOf("/write/captcha?") === 0 ? url : "", allow);
                 input.focus();
             },
+            resetAuto: function () {
+                autoSubmitted = false;
+            },
             hide: function () {
                 box.hidden = true;
                 key = "";
@@ -497,7 +500,7 @@
                 if (box.hidden || !key) {
                     return null;
                 }
-                return { key: key, code: input.value.trim(), imageFailed: failed || !error.hidden };
+                return { key: key, code: input.value.trim(), imageFailed: failed || !error.hidden, auto: autoSubmitted };
             },
             focus: function () {
                 input.focus();

@@ -147,6 +147,9 @@
             return;
         }
         if (outcome.action === "retry") {
+            if (captcha && typeof captcha.resetAuto === "function") {
+                captcha.resetAuto();
+            }
             startRetry(outcome.seconds, message);
             return;
         }
@@ -179,6 +182,10 @@
                 return;
             }
             body.captcha = { key: answer.key, code: answer.code };
+            body.captcha_auto = answer.auto === true;
+            if (captcha && typeof captcha.resetAuto === "function") {
+                captcha.resetAuto();
+            }
         }
         state.sending = true;
         setStatus("로그인하고 있어요.", "busy");

@@ -5,44 +5,118 @@
 
 {% block masthead_lead %}{{ back_link("/write", aria_label="글쓰기로 돌아가기") }}{% endblock %}
 
+{#- 두 갈래 건수를 막대 하나로 견준다. 막대는 장식이고 뜻은 위의 글자가 전한다. -#}
+{% macro split_bar(kind, first_label, first, second_label, second, rest=0) -%}
+<div class="captcha-review-split is-{{ kind }}">
+    <dl>
+        <div><dt>{{ first_label }}</dt><dd>{{ first }}건</dd></div>
+        <div><dt>{{ second_label }}</dt><dd>{{ second }}건</dd></div>
+    </dl>
+    <div class="captcha-review-bar" aria-hidden="true">
+        {%- if first %}<span class="is-first" style="flex-grow: {{ first }}"></span>{% endif -%}
+        {%- if second %}<span style="flex-grow: {{ second }}"></span>{% endif -%}
+        {%- if rest %}<span class="is-rest" style="flex-grow: {{ rest }}"></span>{% endif -%}
+    </div>
+</div>
+{%- endmacro %}
+
 {% block content %}
+{% set total = stats.total %}
+{% set today = stats.today %}
+{% set other = total.requests - total.passed - total.failed %}
 <section class="write-shell captcha-review">
     <div class="board-head page-head write-head-copy">
         <div class="page-head-copy">
-            <h1 id="captcha-review-title">글자 확인 검토</h1>
-            <p class="board-head-note">자동으로 읽어 보낸 문자가 거절된 사진을 모아 두었어요. 정답을 고쳐 저장하면 다음 학습 라벨로 남아요.</p>
+            <h1 id="captcha-review-title">글자 확인 현황</h1>
+            <p class="board-head-note">보낸 답이 얼마나 통과했는지 보고, 거절된 사진의 정답을 고쳐요.</p>
         </div>
     </div>
-    {% if saved %}
-    <p class="write-status is-success" role="status">정답을 저장했어요.</p>
-    {% elif request.args.get("saved") == "0" %}
-    <p class="write-status is-error" role="status">이미 저장했거나 없는 항목이에요.</p>
-    {% elif request.args.get("saved") == "2" %}
-    <p class="write-status is-error" role="status">정답을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.</p>
-    {% endif %}
-    {% if not pending %}
-    <p class="write-hint">검토할 사진이 없어요. 저장한 라벨 {{ labeled }}개.</p>
-    {% else %}
-    <p class="write-hint">남은 사진 {{ pending|length }}개 · 저장한 라벨 {{ labeled }}개</p>
-    <ol class="captcha-review-list">
-        {% for item in pending %}
-        <li class="captcha-review-item" data-review-id="{{ item.id }}">
-            <img class="captcha-image" src="{{ url_for('main.write_captcha_review_image', item_id=item.id) }}" alt="거절된 글자 이미지" width="200" height="70" loading="lazy" decoding="async">
-            <dl class="captcha-review-meta">
-                <div><dt>예측</dt><dd class="captcha-review-prediction">{{ item.predicted }}</dd></div>
-                <div><dt>확신도</dt><dd>{{ "%.1f"|format(item.min_confidence * 100) }}%</dd></div>
-                <div><dt>갤러리</dt><dd>{{ item.board or "계정 로그인" }}</dd></div>
-                <div><dt>작업</dt><dd>{{ {"write": "글쓰기", "modify": "글 수정", "comment": "댓글", "upvote": "추천", "downvote": "비추천", "login": "로그인"}.get(item.op, item.op) }}</dd></div>
-            </dl>
-            <form class="write-form captcha-review-form" method="post" action="{{ url_for('main.write_captcha_review_save') }}" novalidate>
-                <input type="hidden" name="id" value="{{ item.id }}">
-                <label class="write-label" for="captcha-review-value-{{ loop.index }}">고친 정답</label>
-                <input class="write-input" id="captcha-review-value-{{ loop.index }}" name="value" type="text" value="{{ item.corrected }}" maxlength="10" autocomplete="off" autocapitalize="off" spellcheck="false">
-                <button class="write-submit" type="submit">정답 저장</button>
-            </form>
-        </li>
-        {% endfor %}
-    </ol>
+    <section class="captcha-review-summary" aria-labelledby="captcha-review-title">
+        <dl class="captcha-review-stats">
+            <div class="is-main">
+                <dt>통과율</dt>
+                <dd>{% if total.requests %}{{ "%.1f"|format(total.pass_rate) }}%{% else %}–{% endif %}</dd>
+                <dd class="captcha-review-note">전체 요청 {{ total.requests }}건</dd>
+            </div>
+            <div>
+                <dt>오늘 통과율</dt>
+                <dd>{% if today.requests %}{{ "%.1f"|format(today.pass_rate) }}%{% else %}–{% endif %}</dd>
+                <dd class="captcha-review-note">오늘 요청 {{ today.requests }}건</dd>
+            </div>
+            <div>
+                <dt>검토 대기</dt>
+                <dd>{{ stats.pending }}건</dd>
+                <dd class="captcha-review-note">저장 라벨 {{ labeled }}개</dd>
+            </div>
+        </dl>
+        {% if total.requests %}
+        <div class="captcha-review-splits">
+            {{ split_bar("result", "통과", total.passed, "실패", total.failed, other) }}
+            {{ split_bar("method", "자동 제출", total.auto, "직접 입력", total.manual) }}
+        </div>
+        {% if total.auto or other or today.requests %}
+        <ul class="captcha-review-details">
+            {% if total.auto %}<li>자동 제출 통과 {{ total.auto_passed }}건 ({{ "%.1f"|format(total.auto_passed * 100 / total.auto) }}%)</li>{% endif %}
+            {% if other %}<li>통과·실패로 나뉘지 않은 요청 {{ other }}건</li>{% endif %}
+            {% if today.requests %}<li>오늘 통과 {{ today.passed }}건 · 실패 {{ today.failed }}건 · 자동 제출 {{ today.auto }}건 · 직접 입력 {{ today.manual }}건</li>{% endif %}
+        </ul>
+        {% endif %}
+        {% else %}
+        <p class="write-hint">아직 보낸 답이 없어요. 글쓰기·댓글·추천·로그인에서 글자를 확인하면 여기에 쌓여요.</p>
+        {% endif %}
+    </section>
+    <div class="section-band" aria-hidden="true"></div>
+    <section class="captcha-review-queue" id="captcha-review-queue" aria-labelledby="captcha-review-queue-title">
+        <div class="captcha-review-head">
+            <h2 id="captcha-review-queue-title">글자 확인 검토</h2>
+            {% if pending %}<p class="write-hint">남은 사진 {{ pending|length }}개</p>{% endif %}
+        </div>
+        {% if saved %}
+        <p class="write-status is-success" role="status">정답을 저장했어요.</p>
+        {% elif request.args.get("saved") == "0" %}
+        <p class="write-status is-error" role="status">이미 저장했거나 없는 항목이에요.</p>
+        {% elif request.args.get("saved") == "2" %}
+        <p class="write-status is-error" role="status">정답을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.</p>
+        {% endif %}
+        {% if not pending %}
+        <p class="write-hint">검토할 사진이 없어요. 답이 거절되면 그 사진이 여기에 모여요.</p>
+        {% else %}
+        <p class="write-hint">사진을 보고 정답을 고쳐 저장하면 다음 학습 라벨로 남아요.</p>
+        <ol class="captcha-review-list">
+            {% for item in pending %}
+            <li class="captcha-review-item" data-review-id="{{ item.id }}">
+                <img class="captcha-image" src="{{ url_for('main.write_captcha_review_image', item_id=item.id) }}" alt="거절된 글자 이미지" width="226" height="58" loading="lazy" decoding="async">
+                <dl class="captcha-review-meta">
+                    <div><dt>예측</dt><dd class="captcha-review-prediction">{{ item.predicted }}</dd></div>
+                    <div><dt>확신도</dt><dd>{{ "%.1f"|format(item.min_confidence * 100) }}%</dd></div>
+                    <div><dt class="sr-only">갤러리</dt><dd>{{ item.board or "계정 로그인" }}</dd></div>
+                    {% if item.op != "login" %}<div><dt class="sr-only">작업</dt><dd>{{ {"write": "글쓰기", "modify": "글 수정", "comment": "댓글", "upvote": "추천", "downvote": "비추천"}.get(item.op, item.op) }}</dd></div>{% endif %}
+                </dl>
+                {#- 저장 뒤 돌아온 주소가 이 조각을 이어받아 요약을 건너뛰고 목록에서 열린다. -#}
+                <form class="captcha-review-form" method="post" action="{{ url_for('main.write_captcha_review_save', _anchor='captcha-review-queue') }}">
+                    <input type="hidden" name="id" value="{{ item.id }}">
+                    <label class="write-label" for="captcha-review-value-{{ loop.index }}">고친 정답</label>
+                    <input class="write-input" id="captcha-review-value-{{ loop.index }}" name="value" type="text" value="{{ item.corrected }}" maxlength="10" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+                    <button class="write-submit" type="submit"><span class="sr-only">정답 </span>저장</button>
+                </form>
+            </li>
+            {% endfor %}
+        </ol>
+        {% endif %}
+    </section>
+    {% if recent_labels %}
+    <div class="section-band" aria-hidden="true"></div>
+    <section class="captcha-review-labels" aria-labelledby="captcha-review-labels-title">
+        <div class="captcha-review-head">
+            <h2 id="captcha-review-labels-title">최근 저장한 라벨</h2>
+            <p class="write-hint">예측 → 정답</p>
+        </div>
+        <ul class="captcha-review-label-list">
+            {% for item in recent_labels %}
+            <li><span>{{ item.predicted }} → <strong>{{ item.label }}</strong></span><span class="write-hint">{{ item.board or "계정 로그인" }}</span></li>
+            {% endfor %}
+        </ul>
+    </section>
     {% endif %}
 </section>
 {% endblock %}

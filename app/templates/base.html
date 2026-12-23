@@ -200,6 +200,7 @@
             <div class="site-foot-write" data-write-access>
                 {% if write_enabled|default(false) %}
                 <span>개인 미러 · 글쓰기 켜짐</span>
+                <a class="site-foot-link" href="{{ url_for('main.write_captcha_review') }}">글자 확인 현황</a>
                 <form id="write-lock-form" method="post" action="/write/lock">
                     <input type="hidden" name="next" value="{{ write_next }}">
                     <button class="site-foot-link" type="submit">글쓰기·댓글·추천 잠그기</button>

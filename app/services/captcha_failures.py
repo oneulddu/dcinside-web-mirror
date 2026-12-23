@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from flask import current_app
@@ -20,6 +21,9 @@ MAX_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024
 MAX_IMAGE_BYTES = 200 * 1024
 BASE64_MAX = ((MAX_IMAGE_BYTES + 2) // 3) * 4
 MAX_TEXT = 10
+MAX_DAYS = 31
+COUNT_KEYS = ("requests", "passed", "failed", "auto", "auto_passed")
+_KST = timezone(timedelta(hours=9))
 
 
 def _path():
@@ -29,8 +33,74 @@ def _path():
     return Path(current_app.instance_path) / "captcha_failures.json"
 
 
+def _empty_counts():
+    return {"total": _zero_bucket(), "days": {}}
+
+
+def _zero_bucket():
+    return {key: 0 for key in COUNT_KEYS}
+
+
 def _empty():
-    return {"pending": [], "labels": []}
+    return {"pending": [], "labels": [], "counts": _empty_counts()}
+
+
+def _valid_bucket(bucket):
+    return (isinstance(bucket, dict) and set(bucket) == set(COUNT_KEYS)
+            and all(type(bucket[key]) is int and bucket[key] >= 0 for key in COUNT_KEYS))
+
+
+def _sanitize_bucket(bucket):
+    requests = bucket["requests"]
+    passed = min(bucket["passed"], requests)
+    failed = min(bucket["failed"], requests - passed)
+    auto = min(bucket["auto"], requests)
+    auto_passed = min(bucket["auto_passed"], auto, passed)
+    bucket.update(requests=requests, passed=passed, failed=failed, auto=auto, auto_passed=auto_passed)
+    return bucket
+
+
+def _sanitize_counts(counts):
+    _sanitize_bucket(counts["total"])
+    days = counts["days"]
+    for bucket in days.values():
+        _sanitize_bucket(bucket)
+    for day in sorted(days)[:-MAX_DAYS]:
+        del days[day]
+    return counts
+
+
+def _valid_counts(counts):
+    if not isinstance(counts, dict) or set(counts) != {"total", "days"}:
+        return False
+    if not _valid_bucket(counts["total"]) or not isinstance(counts["days"], dict):
+        return False
+    return all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day) and _valid_bucket(bucket)
+               for day, bucket in counts["days"].items())
+
+
+def _day_key(timestamp=None):
+    moment = datetime.fromtimestamp(time.time() if timestamp is None else timestamp, tz=_KST)
+    return moment.strftime("%Y-%m-%d")
+
+
+def _bump(bucket, *, passed, failed, auto):
+    bucket["requests"] += 1
+    if passed:
+        bucket["passed"] += 1
+    if failed:
+        bucket["failed"] += 1
+    if auto:
+        bucket["auto"] += 1
+        if passed:
+            bucket["auto_passed"] += 1
+
+
+def _public_bucket(bucket):
+    result = dict(bucket)
+    result["manual"] = result["requests"] - result["auto"]
+    result["pass_rate"] = round(result["passed"] * 100 / result["requests"], 1) if result["requests"] else 0.0
+    return result
 
 
 def state_path():
@@ -71,10 +141,17 @@ def _load(path):
             state = json.load(source)
     except FileNotFoundError:
         return _empty()
-    if (not isinstance(state, dict) or set(state) != {"pending", "labels"}
+    if (not isinstance(state, dict) or not {"pending", "labels"} <= set(state)
+            or not set(state) <= {"pending", "labels", "counts"}
             or not isinstance(state["pending"], list) or not isinstance(state["labels"], list)
             or not all(_valid_entry(item) for item in state["pending"] + state["labels"])):
         raise ValueError("invalid state")
+    if "counts" not in state:
+        state["counts"] = _empty_counts()
+    elif not _valid_counts(state["counts"]):
+        raise ValueError("invalid state")
+    else:
+        _sanitize_counts(state["counts"])
     return state
 
 
@@ -99,6 +176,9 @@ def _trim(state):
             state["pending"].pop(0)
         else:
             break
+    days = state["counts"]["days"]
+    for day in sorted(days)[:-MAX_DAYS]:
+        del days[day]
 
 
 def _preserve_corrupt(path):
@@ -168,6 +248,36 @@ def record(*, kind, board, op, key, predicted, corrected, min_confidence, image,
         return entry["id"]
 
     return _mutate(change)
+
+
+def record_attempt(*, passed=False, failed=False, auto=False, at=None):
+    """캡차 답 검증 시도 하나를 합계와 날짜별로 센다."""
+    day = _day_key(at)
+
+    def change(state):
+        _bump(state["counts"]["total"], passed=passed, failed=failed, auto=auto)
+        bucket = state["counts"]["days"].setdefault(day, _zero_bucket())
+        _bump(bucket, passed=passed, failed=failed, auto=auto)
+        return True
+
+    return _mutate(change)
+
+
+def summary():
+    try:
+        path = _path()
+        with state_file.lock_file(path, ".lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            state = _load(path)
+    except (OSError, ValueError, RecursionError):
+        state = _empty()
+    counts = state["counts"]
+    return {
+        "total": _public_bucket(counts["total"]),
+        "today": _public_bucket(counts["days"].get(_day_key(), _zero_bucket())),
+        "pending": len(state["pending"]),
+        "labeled": len(state["labels"]),
+    }
 
 
 def pending():
