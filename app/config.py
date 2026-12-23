@@ -33,6 +33,7 @@ class Config:
         self.WRITE_KEY = os.getenv("MIRROR_WRITE_KEY", "").strip()
         self.PUSH_STATE = os.getenv("MIRROR_PUSH_STATE", "").strip() or None
         self.READ_SYNC_STATE = os.getenv("MIRROR_READ_SYNC_STATE", "").strip() or None
+        self.CAPTCHA_STATE = os.getenv("MIRROR_CAPTCHA_STATE", "").strip() or None
         self.DC_APP_NODE = os.getenv("MIRROR_DC_APP_NODE", "").strip() or shutil.which("node")
         self.DC_APP_DIR = os.getenv("MIRROR_DC_APP_DIR", "").strip() or None
         self.DC_APP_STATE = os.getenv("MIRROR_DC_APP_STATE", "").strip() or None

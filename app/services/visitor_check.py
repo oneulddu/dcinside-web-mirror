@@ -15,6 +15,7 @@ COOKIE_AGE = 180 * 24 * 3600
 _EXEMPT_ENDPOINTS = frozenset({"static", "main.healthz", "main.favicon"})
 _MEDIA_ENDPOINTS = frozenset({
     "main.media", "main.movie", "main.embed_link_preview_image", "main.write_captcha",
+    "main.write_captcha_review_image",
     "poker.media",
 })
 _JSON_ENDPOINTS = frozenset({
@@ -22,8 +23,8 @@ _JSON_ENDPOINTS = frozenset({
     "main.read_related", "main.read_vote_options", "main.read_vote", "main.read_comment",
     "main.read_delete", "main.read_comment_delete", "main.write_modify_load",
     "main.write_account_status", "main.write_account_login", "main.write_dccons", "main.reply_activity",
-    "main.push_key", "main.push_sync", "main.push_unsubscribe", "main.read_state_sync",
-    "poker.post_list", "poker.comments",
+    "main.write_captcha_recognize", "main.push_key", "main.push_sync", "main.push_unsubscribe",
+    "main.read_state_sync", "poker.post_list", "poker.comments",
 })
 FETCH_HEADER = "X-Mirror-Fetch"
 # Apple LinkPresentation (Messages, Notes, share sheet) never runs the challenge script.

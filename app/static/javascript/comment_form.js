@@ -73,7 +73,26 @@
         identity: form.querySelector(".comment-form-identity"),
         remember: form.querySelector(".comment-form-remember")
     };
-    var captcha = post.createCaptcha("comment-captcha", "comment", board, null);
+    function contentSnapshot() {
+        return JSON.stringify([el.content.value, el.nickname.value, el.password.value, state.mode,
+            state.parent ? state.parent.id : null]);
+    }
+
+    function autoSubmit() {
+        if (!captcha || state.sending || state.retryUntil > Date.now()) {
+            return;
+        }
+        var answer = captcha.answer();
+        if (!answer || answer.imageFailed || !answer.code) {
+            return;
+        }
+        submit();
+    }
+
+    var captcha = post.createCaptcha("comment-captcha", "comment", board, null, {
+        snapshot: contentSnapshot,
+        submit: autoSubmit
+    });
     var storage = null;
     try {
         storage = root.localStorage;

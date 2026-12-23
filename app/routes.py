@@ -29,7 +29,7 @@ from .services.heung import get_heung_galleries, search_galleries
 from .services.html_sanitizer import init_read_html_cache, prepare_read_html
 from .services.dc.search import normalize_search_pos
 from .services.media_proxy import build_media_response, build_movie_response, normalize_media_url_shape
-from .services import dc_write, link_preview, push, read_sync, youtube_meta
+from .services import captcha_failures, captcha_recognizer, dc_write, link_preview, push, read_sync, youtube_meta
 from .services.dc_links import BOARD_ID_RE
 from .services.recent import (
     RECENT_MAX_ITEMS,
@@ -1215,7 +1215,9 @@ def dc_write_context():
 
 
 _PUSH_ENDPOINTS = {"main.push_key", "main.push_sync", "main.push_unsubscribe"}
-_WRITE_ENDPOINTS = _PUSH_ENDPOINTS | {"main.write", "main.write_unlock", "main.write_lock", "main.write_captcha", "main.read_vote",
+_WRITE_ENDPOINTS = _PUSH_ENDPOINTS | {"main.write", "main.write_unlock", "main.write_lock", "main.write_captcha",
+                    "main.write_captcha_recognize", "main.write_captcha_review", "main.write_captcha_review_save",
+                    "main.write_captcha_review_image", "main.read_vote",
                     "main.read_vote_options", "main.read_comment", "main.reply_activity", "main.read_delete",
                     "main.read_comment_delete", "main.write_modify_load", "main.read_state_sync",
                     "main.write_account", "main.write_account_status", "main.write_account_login", "main.write_dccons"}
@@ -1243,6 +1245,10 @@ def gate_dc_write():
     if request.endpoint in {"main.write_account", "main.write_account_status", "main.write_dccons", "main.reply_activity", "main.push_key"} and request.method in {"GET", "HEAD"}:
         # 주소창·즐겨찾기로 여는 계정 화면("none")은 받는다. 상태 JSON은 같은 사이트의 스크립트만 읽는다.
         allowed = (None, "same-origin", "none") if request.endpoint == "main.write_account" else (None, "same-origin")
+        if request.headers.get("Sec-Fetch-Site") not in allowed:
+            abort(403)
+    if request.endpoint in {"main.write_captcha_review", "main.write_captcha_review_image"} and request.method in {"GET", "HEAD"}:
+        allowed = (None, "same-origin", "none") if request.endpoint == "main.write_captcha_review" else (None, "same-origin")
         if request.headers.get("Sec-Fetch-Site") not in allowed:
             abort(403)
 
@@ -1429,83 +1435,8 @@ def write_account_login():
         result = {"ok": True, "account": slot, **dc_write.account_fields(result["data"])}
     elif result["code"] == "login_needed":
         result["account_url"] = url_for("main.write_account") + "#account-" + result["account"]
-    response = jsonify(result)
-    response.status_code = status
-    if status == 429:
-        response.headers["Retry-After"] = str(result["retry_after"])
-    return response
-
-
-def _write_result(op, board, kind, **payload):
-    result, status = dc_write.perform(op, gallery=board, **payload)
-    cause = result.pop("cause", "")
-    # 디시가 준 결과 코드와 거절 사유만 남긴다. 닉네임·비밀번호·보안 문자 답은 남기지 않는다.
-    # 운영 로그 수준이 WARNING이라 실패는 WARNING으로 남겨야 보인다.
-    (current_app.logger.info if result["ok"] else current_app.logger.warning)(
-        "dc %s board=%s no=%s code=%s reason=%s cause=%s", op, board, payload.get("no", "-"),
-        "ok" if result["ok"] else result["code"], result.get("reason", "-"), (cause or "-")[:200])
-    if result["ok"]:
-        data = result.pop("data")
-        if op in ("modify", "delete", "upvote", "downvote", "comment", "comment_delete"):
-            invalidate_read_cache(board, payload["no"], comments_only=op in ("comment", "comment_delete"),
-                                  deleted=op == "delete")
-        if op in ("write", "modify", "delete"):
-            params = {"board": board}
-            _add_kind_param(params, kind)
-            result["board_url"] = url_for("main.board", **params, refresh=1)
-            number = payload["no"] if op == "modify" else data.get("no") if op == "write" else None
-            if not isinstance(number, bool) and re.fullmatch(r"[1-9][0-9]*", str(number or "")):
-                result["read_url"] = read_url(board, int(number), kind=kind)
-            if op == "delete":
-                result["message"] = "글을 삭제했어요."
-        elif op == "comment":
-            result["message"] = "댓글을 달았어요."
-            if payload.get("session", {}).get("type") == "login":
-                author = data.get("author", {})
-                result["author"] = {key: author.get(key) for key in ("name", "user_id")}
-            number = data.get("data")
-            if not isinstance(number, bool) and re.fullmatch(r"[1-9][0-9]*", str(number or "")):
-                result["comment_id"] = int(number)
-        elif op == "comment_delete":
-            result["message"] = "댓글을 삭제했어요."
-        elif op == "modify_info":
-            if not data["editable"]:
-                reasons = {"secret": "비밀글", "poll": "투표가 있는 글", "movie": "동영상이 있는 글", "ai_image": "AI 이미지가 있는 글"}
-                result = {"ok": False, "code": "rejected", "reason": "not_editable",
-                          "message": f"{reasons.get(data.get('reason'), '이 글')}은 여기서 수정할 수 없어요."}
-            else:
-                blocks = []
-                for block in data["blocks"]:
-                    block = dict(block)
-                    if block["kind"] == "photo":
-                        src = normalize_media_url_shape(block.get("url"))
-                        block["url"] = url_for("main.media", src=src, board=board, pid=payload["no"], kind=kind) if src else None
-                    blocks.append(block)
-                result.update(subject=data["subject"], head_id=data["head_id"], head_name=data.get("head_name"),
-                              blocks=blocks, fingerprint=data["fingerprint"])
-                result["mode"] = "account" if payload["session"]["type"] == "login" else "anonymous"
-                if result["mode"] == "account":
-                    result["account"] = payload["session"]["account"]
-        else:
-            result["message"] = "추천했어요." if op == "upvote" else "비추천했어요."
-    elif result["code"] == "login_needed":
-        result["account_url"] = url_for("main.write_account") + "#account-" + result["account"]
-        result.pop("captcha_key", None)
-    elif op != "write" and result["code"] == "rejected" and "reason" not in result:
-        name = {"comment": "댓글을", "upvote": "추천을", "downvote": "비추천을", "delete": "글 삭제를",
-                "comment_delete": "댓글 삭제를", "modify": "글 수정을", "modify_info": "수정할 글 불러오기를"}[op]
-        result["message"] = f"디시가 {name} 받지 않았어요." + (f" 디시 안내: {cause}" if cause else "")
-    elif result["code"] == "captcha_required":
-        key = secrets.token_hex(8)
-        if op in ("upvote", "downvote") and _pc_gall_type(kind) and payload.get("session", {}).get("type") != "login":
-            # 유동 추천 보안 문자는 PC 문자로 받고, 답도 같은 PC 쿠키 세션으로 보낸다.
-            image_url = url_for("main.write_captcha", kind="vote", board=board, key=key,
-                                pid=payload["no"], gallery_kind=kind or "")
-        else:
-            captcha_kind = {"write": "article", "modify": "article", "modify_info": "article",
-                            "delete": "article", "comment": "comment", "comment_delete": "comment"}.get(op, "recommend")
-            image_url = url_for("main.write_captcha", kind=captcha_kind, board=board, key=key)
-        result["captcha"] = {"key": key, "image_url": image_url}
+        if result.get("reason") == "captcha":
+            _record_rejected_captcha("account_login", "", captcha)
     response = jsonify(result)
     response.status_code = status
     if status == 429:
@@ -1887,8 +1818,221 @@ def write_captcha():
             raise ValueError()
     except (dc_write.WorkerUnavailable, ValueError):
         return jsonify(dc_write.unavailable()), 502
+    if kind != "vote":
+        # 앱 글자 이미지는 인식 결과를 여기서 내려 주고, 거절 기록에 쓸 원본을 잠시 기억한다.
+        captcha_recognizer.remember(kind, board, key, body, content_type)
     response = make_response(body)
     response.headers["Content-Type"] = content_type
     # Even image/svg+xml must not execute script when opened as a document.
     response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return response
+
+
+def _app_captcha_query(source):
+    kind = source.get("kind")
+    key = source.get("key", "")
+    if kind not in captcha_failures.APP_KINDS or not dc_write.CAPTCHA_KEY.fullmatch(key):
+        raise ValueError()
+    board = "" if kind == "login" else _normalize_board_id(source.get("board"), default="")
+    return kind, board, key
+
+
+@bp.route("/write/captcha/recognize", methods=["GET", "POST"])
+def write_captcha_recognize():
+    if request.method == "POST":
+        if request.is_json:
+            data = _write_json_request()
+            encoded = data.get("image") if isinstance(data, dict) else None
+            try:
+                if not isinstance(encoded, str):
+                    raise ValueError()
+                body = base64.b64decode(encoded, validate=True)
+            except (ValueError, TypeError):
+                return _write_invalid("image", "이미지를 data URL 없이 보내 주세요.")
+        else:
+            body = request.get_data(cache=False, as_text=False)
+        if not body or len(body) > captcha_recognizer.MAX_IMAGE_BYTES:
+            return _write_invalid("image", "이미지를 다시 받아 주세요.")
+        if not captcha_recognizer.installed():
+            return jsonify(dc_write.unavailable()), 503
+        try:
+            result = captcha_recognizer.recognize(body)
+        except ValueError:
+            return _write_invalid("image", "이미지를 다시 받아 주세요.")
+        return jsonify(ok=True, **result)
+    try:
+        kind, board, key = _app_captcha_query(request.args)
+    except (ValueError, BadRequest):
+        return _write_invalid("captcha", "올바른 보안 코드 이미지를 요청해 주세요.")
+    result = captcha_recognizer.recognized(kind, board, key)
+    if result is None:
+        return jsonify(ok=False, code="expired", message="문자 이미지를 다시 불러와 주세요."), 404
+    return jsonify(ok=True, kind=kind, board=board, key=key, **result)
+
+
+def _rejected_captcha_kind(op):
+    if op in ("write", "modify"):
+        return "article"
+    if op == "comment":
+        return "comment"
+    if op in ("upvote", "downvote"):
+        return "recommend"
+    if op in ("login", "account_login"):
+        return "login"
+    return None
+
+
+def _record_rejected_captcha(op, board, sent_answer):
+    """인식한 답이 거절돼 새 문제를 요구받으면 방금 사진과 예측을 남긴다."""
+    try:
+        op = "login" if op == "account_login" else op
+        if not isinstance(sent_answer, dict) or op not in captcha_failures.OPS:
+            return
+        key, code = sent_answer.get("key"), sent_answer.get("code")
+        if not isinstance(key, str) or not dc_write.CAPTCHA_KEY.fullmatch(key) or not isinstance(code, str):
+            return
+        kind = _rejected_captcha_kind(op)
+        stored = captcha_recognizer.lookup(kind, board, key) if kind else None
+        if stored is None:
+            return
+        result = captcha_recognizer.recognized(kind, board, key) or {}
+        predicted = str(result.get("text") or "")[:captcha_failures.MAX_TEXT]
+        if not predicted:
+            return
+        captcha_failures.record(kind=kind, board=board, op=op,
+                                key=key, predicted=predicted, corrected=code.strip()[:10],
+                                min_confidence=float(result.get("min_confidence") or 0.0),
+                                image=stored["data"], content_type=stored["content_type"])
+    except (OSError, ValueError, KeyError, TypeError):
+        # 기록 실패가 쓰기·로그인 답을 막지 않는다.
+        pass
+
+
+@bp.route("/write/captcha/review")
+def write_captcha_review():
+    return render_template("write_captcha_review.html",
+                           pending=captcha_failures.pending(),
+                           labeled=len(captcha_failures.labels()),
+                           saved=request.args.get("saved") == "1")
+
+
+@bp.route("/write/captcha/review/save", methods=["POST"])
+def write_captcha_review_save():
+    data = _write_json_request() if request.is_json else request.form
+    if data is None:
+        return _write_invalid("corrected", "정답을 1~10자로 입력해 주세요.")
+    item_id = data.get("id")
+    value = data.get("value")
+    if not isinstance(item_id, str) or not re.fullmatch(r"[0-9a-f]{16}", item_id):
+        return _write_invalid("id", "항목을 다시 골라 주세요.")
+    if not isinstance(value, str) or not 1 <= len((value or "").strip()) <= 10:
+        return _write_invalid("corrected", "정답을 1~10자로 입력해 주세요.")
+    saved = captcha_failures.label(item_id, value.strip())
+    if saved is None:
+        message = "정답을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+        if request.is_json:
+            return jsonify(ok=False, code="unavailable", message=message), 503
+        return redirect(url_for("main.write_captcha_review") + "?saved=2", code=303)
+    if not saved:
+        if request.is_json:
+            return jsonify(ok=False, code="missing", message="이미 저장했거나 없는 항목이에요."), 404
+        return redirect(url_for("main.write_captcha_review") + "?saved=0", code=303)
+    if request.is_json:
+        return jsonify(ok=True)
+    return redirect(url_for("main.write_captcha_review") + "?saved=1", code=303)
+
+
+@bp.route("/write/captcha/review/image/<item_id>")
+def write_captcha_review_image(item_id):
+    if not re.fullmatch(r"[0-9a-f]{16}", item_id):
+        abort(404)
+    found = captcha_failures.image(item_id)
+    if found is None:
+        abort(404)
+    body, content_type = found
+    response = make_response(body)
+    response.headers["Content-Type"] = content_type
+    response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return response
+
+
+def _write_result(op, board, kind, **payload):
+    result, status = dc_write.perform(op, gallery=board, **payload)
+    cause = result.pop("cause", "")
+    # 디시가 준 결과 코드와 거절 사유만 남긴다. 닉네임·비밀번호·보안 문자 답은 남기지 않는다.
+    # 운영 로그 수준이 WARNING이라 실패는 WARNING으로 남겨야 보인다.
+    (current_app.logger.info if result["ok"] else current_app.logger.warning)(
+        "dc %s board=%s no=%s code=%s reason=%s cause=%s", op, board, payload.get("no", "-"),
+        "ok" if result["ok"] else result["code"], result.get("reason", "-"), (cause or "-")[:200])
+    if result["ok"]:
+        data = result.pop("data")
+        if op in ("modify", "delete", "upvote", "downvote", "comment", "comment_delete"):
+            invalidate_read_cache(board, payload["no"], comments_only=op in ("comment", "comment_delete"),
+                                  deleted=op == "delete")
+        if op in ("write", "modify", "delete"):
+            params = {"board": board}
+            _add_kind_param(params, kind)
+            result["board_url"] = url_for("main.board", **params, refresh=1)
+            number = payload["no"] if op == "modify" else data.get("no") if op == "write" else None
+            if not isinstance(number, bool) and re.fullmatch(r"[1-9][0-9]*", str(number or "")):
+                result["read_url"] = read_url(board, int(number), kind=kind)
+            if op == "delete":
+                result["message"] = "글을 삭제했어요."
+        elif op == "comment":
+            result["message"] = "댓글을 달았어요."
+            if payload.get("session", {}).get("type") == "login":
+                author = data.get("author", {})
+                result["author"] = {key: author.get(key) for key in ("name", "user_id")}
+            number = data.get("data")
+            if not isinstance(number, bool) and re.fullmatch(r"[1-9][0-9]*", str(number or "")):
+                result["comment_id"] = int(number)
+        elif op == "comment_delete":
+            result["message"] = "댓글을 삭제했어요."
+        elif op == "modify_info":
+            if not data["editable"]:
+                reasons = {"secret": "비밀글", "poll": "투표가 있는 글", "movie": "동영상이 있는 글", "ai_image": "AI 이미지가 있는 글"}
+                result = {"ok": False, "code": "rejected", "reason": "not_editable",
+                          "message": f"{reasons.get(data.get('reason'), '이 글')}은 여기서 수정할 수 없어요."}
+            else:
+                blocks = []
+                for block in data["blocks"]:
+                    block = dict(block)
+                    if block["kind"] == "photo":
+                        src = normalize_media_url_shape(block.get("url"))
+                        block["url"] = url_for("main.media", src=src, board=board, pid=payload["no"], kind=kind) if src else None
+                    blocks.append(block)
+                result.update(subject=data["subject"], head_id=data["head_id"], head_name=data.get("head_name"),
+                              blocks=blocks, fingerprint=data["fingerprint"])
+                result["mode"] = "account" if payload["session"]["type"] == "login" else "anonymous"
+                if result["mode"] == "account":
+                    result["account"] = payload["session"]["account"]
+            if not data["editable"]:
+                result.pop("captcha", None)
+                result.pop("captcha_key", None)
+        else:
+            result["message"] = "추천했어요." if op == "upvote" else "비추천했어요."
+    elif result["code"] == "login_needed":
+        result["account_url"] = url_for("main.write_account") + "#account-" + result["account"]
+        result.pop("captcha_key", None)
+    elif op != "write" and result["code"] == "rejected" and "reason" not in result:
+        name = {"comment": "댓글을", "upvote": "추천을", "downvote": "비추천을", "delete": "글 삭제를",
+                "comment_delete": "댓글 삭제를", "modify": "글 수정을", "modify_info": "수정할 글 불러오기를"}[op]
+        result["message"] = f"디시가 {name} 받지 않았어요." + (f" 디시 안내: {cause}" if cause else "")
+    elif result["code"] == "captcha_required":
+        if "pc" not in payload and payload.get("captcha"):
+            _record_rejected_captcha(op, board, payload.get("captcha"))
+        key = secrets.token_hex(8)
+        if op in ("upvote", "downvote") and _pc_gall_type(kind) and payload.get("session", {}).get("type") != "login":
+            # 유동 추천 보안 문자는 PC 문자로 받고, 답도 같은 PC 쿠키 세션으로 보낸다.
+            image_url = url_for("main.write_captcha", kind="vote", board=board, key=key,
+                                pid=payload["no"], gallery_kind=kind or "")
+        else:
+            captcha_kind = {"write": "article", "modify": "article", "modify_info": "article",
+                            "delete": "article", "comment": "comment", "comment_delete": "comment"}.get(op, "recommend")
+            image_url = url_for("main.write_captcha", kind=captcha_kind, board=board, key=key)
+        result["captcha"] = {"key": key, "image_url": image_url}
+    response = jsonify(result)
+    response.status_code = status
+    if status == 429:
+        response.headers["Retry-After"] = str(result["retry_after"])
     return response

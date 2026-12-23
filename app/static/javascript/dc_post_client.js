@@ -346,7 +346,8 @@
     }
 
     // 캡챠 칸 하나를 다룬다. 서버가 준 문제를 보여 주고, 새로고침은 새 키로 이미지만 다시 받는다.
-    function createCaptcha(prefix, kind, board, extra) {
+    // options.submit: 확신도가 높을 때 각 폼의 기존 제출 경로를 한 번 부른다.
+    function createCaptcha(prefix, kind, board, extra, options) {
         var box = document.getElementById(prefix);
         if (!box) {
             return null;
@@ -355,24 +356,107 @@
         var input = document.getElementById(prefix + "-code");
         var refresh = document.getElementById(prefix + "-refresh");
         var error = document.getElementById(prefix + "-error");
+        var settings = options || {};
         var key = "";
+        var token = 0;
+        var failed = false;
+        var autoSubmitted = false;
+        var autoAllowed = true;
+        var autoSnapshot = null;
+        var showCount = 0;
+        var pendingKey = "";
+        var requestedToken = 0;
+        // 앱 글자 이미지만 인식한다. PC 투표(kind=vote)는 글꼴이 달라 제외한다.
+        function recognizes(nextKind) {
+            return nextKind === "article" || nextKind === "comment" || nextKind === "recommend" || nextKind === "login";
+        }
 
-        function load(nextKey, url) {
+        // 이미지가 캐시·메모리에 있어 load가 늦게 오지 않으면 지금 바로 요청한다.
+        function startRecognize(nextKey) {
+            if (typeof image.complete === "boolean" && image.complete && image.naturalWidth > 0) {
+                recognize(nextKey, token);
+            }
+        }
+        function load(nextKey, url, allow) {
             key = nextKey;
+            pendingKey = nextKey;
+            token += 1;
+            failed = false;
+            autoSubmitted = false;
+            autoAllowed = allow !== false;
+            autoSnapshot = typeof settings.snapshot === "function" ? settings.snapshot() : null;
             input.value = "";
             error.hidden = true;
             image.hidden = false;
             image.src = url || captchaImageUrl(kind, board, nextKey, extra);
+            startRecognize(nextKey);
         }
 
+        function recognize(targetKey, targetToken) {
+            if (typeof root.fetch !== "function" || !recognizes(kind) || !targetKey) {
+                return;
+            }
+            if (requestedToken === targetToken) {
+                return;
+            }
+            requestedToken = targetToken;
+            var requestKind = kind;
+            var requestBoard = board || "";
+            var params = new URLSearchParams();
+            params.set("kind", requestKind);
+            params.set("board", requestBoard);
+            params.set("key", targetKey);
+            root.fetch("/write/captcha/recognize?" + params.toString(), {
+                credentials: "same-origin",
+                headers: { "Accept": "application/json" }
+            }).then(function (response) {
+                return response.ok ? response.json() : null;
+            }).then(function (data) {
+                if (targetToken !== token || box.hidden || failed || !key || key !== targetKey) {
+                    return;
+                }
+                if (requestKind !== kind || requestBoard !== (board || "") || !recognizes(kind)) {
+                    return;
+                }
+                if (!data || data.ok !== true || typeof data.text !== "string") {
+                    return;
+                }
+                var text = data.text.trim();
+                if (!text || charLength(text) > 10 || input.value.trim()) {
+                    return;
+                }
+                input.value = text;
+                if (data.auto === true && autoAllowed && !autoSubmitted && !input.disabled
+                        && typeof settings.submit === "function") {
+                    if (autoSnapshot !== null && typeof settings.snapshot === "function"
+                            && settings.snapshot() !== autoSnapshot) {
+                        return;
+                    }
+                    autoSubmitted = true;
+                    settings.submit();
+                }
+            }).catch(function () {
+                // 인식을 못 받으면 사용자가 직접 입력한다.
+            });
+        }
+
+        image.addEventListener("load", function () {
+            if (!box.hidden && pendingKey) {
+                recognize(pendingKey, token);
+            }
+        });
         image.addEventListener("error", function () {
             if (!box.hidden) {
+                failed = true;
+                pendingKey = "";
+                token += 1;
                 error.hidden = false;
                 image.hidden = true;
             }
         });
         refresh.addEventListener("click", function () {
-            load(newCaptchaKey());
+            // 새 문제는 지금 허락된 만큼만 자동 제출한다. 페이지 로드처럼 auto:false로 열린 칸은 채우기만 한다.
+            load(newCaptchaKey(), null, autoAllowed);
             input.focus();
         });
 
@@ -381,16 +465,30 @@
             setSource: function (nextKind, nextExtra) {
                 kind = nextKind;
                 extra = nextExtra;
+                token += 1;
             },
-            show: function (captcha) {
+            show: function (captcha, showOptions) {
                 var url = safePath(captcha.image_url);
-                load(String(captcha.key), url && url.indexOf("/write/captcha?") === 0 ? url : "");
+                var opts = showOptions || {};
+                // 첫 요구에만 자동 제출을 허락한다. 같은 제출 뒤 재요구에는 채우기만 한다.
+                var allow = opts.auto !== false && showCount === 0;
+                if (opts.auto !== false) {
+                    showCount += 1;
+                }
                 box.hidden = false;
+                load(String(captcha.key), url && url.indexOf("/write/captcha?") === 0 ? url : "", allow);
                 input.focus();
             },
             hide: function () {
                 box.hidden = true;
                 key = "";
+                pendingKey = "";
+                token += 1;
+                failed = false;
+                autoSubmitted = false;
+                autoAllowed = true;
+                autoSnapshot = null;
+                showCount = 0;
                 input.value = "";
                 image.removeAttribute("src");
             },
@@ -399,7 +497,7 @@
                 if (box.hidden || !key) {
                     return null;
                 }
-                return { key: key, code: input.value.trim(), imageFailed: !error.hidden };
+                return { key: key, code: input.value.trim(), imageFailed: failed || !error.hidden };
             },
             focus: function () {
                 input.focus();

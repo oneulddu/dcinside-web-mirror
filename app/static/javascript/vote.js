@@ -33,7 +33,18 @@
     // 계정 추천은 로그인으로 보내야 해서 언제나 앱 보안 문자를 쓴다.
     var captchaKind = kind === "person" ? "recommend" : "vote";
     var captchaExtra = captchaKind === "vote" ? { pid: pid, gallery_kind: kind } : null;
-    var captcha = post.createCaptcha("vote-captcha", captchaKind, board, captchaExtra);
+    var captcha = post.createCaptcha("vote-captcha", captchaKind, board, captchaExtra, {
+        submit: function () {
+            if (!captcha || state.sending || state.retryUntil > Date.now() || !state.pending) {
+                return;
+            }
+            var answer = captcha.answer();
+            if (!answer || answer.imageFailed || !answer.code) {
+                return;
+            }
+            send(state.pending);
+        }
+    });
     // 작성자는 상단 작성자 메뉴의 값. 메뉴가 없으면 유동이다.
     var author = typeof post.authorMode === "function" ? post.authorMode() : "anonymous";
 

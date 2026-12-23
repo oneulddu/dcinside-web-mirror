@@ -34,7 +34,18 @@
         otpError: document.getElementById(p + "-otp-error"),
         submit: document.getElementById(p + "-submit")
     };
-    var captcha = post.createCaptcha(p + "-captcha", "login", "", null);
+    var captcha = post.createCaptcha(p + "-captcha", "login", "", null, {
+        submit: function () {
+            if (!captcha || state.sending || state.retryUntil > Date.now()) {
+                return;
+            }
+            var answer = captcha.answer();
+            if (!answer || answer.imageFailed || !answer.code) {
+                return;
+            }
+            submit();
+        }
+    });
     var state = { sending: false, retryUntil: 0, retryTimer: null, loggedIn: /로그인돼 있어요/.test(el.status.textContent) };
 
     function setStatus(text, tone, link) {
@@ -79,8 +90,9 @@
         }
     }
 
-    function showCaptcha(key) {
-        captcha.show({ key: /^[0-9a-f]{16}$/.test(String(key || "")) ? key : post.newCaptchaKey() });
+    function showCaptcha(key, auto) {
+        var captchaPayload = { key: /^[0-9a-f]{16}$/.test(String(key || "")) ? key : post.newCaptchaKey() };
+        captcha.show(captchaPayload, { auto: auto === true });
     }
 
     function startRetry(seconds, message) {
@@ -116,7 +128,8 @@
             if (payload.reason === "captcha") {
                 showOtp(false);
                 setStatus(message || "보이는 문자를 입력하고 로그인해 주세요.", "error");
-                showCaptcha(payload.captcha_key);
+                // 사용자가 제출한 뒤 받은 문제에만 자동 제출을 허락한다.
+                showCaptcha(payload.captcha_key, true);
                 return;
             }
             captcha.hide();
@@ -186,9 +199,9 @@
     el.otp.addEventListener("input", function () {
         setOtpError("");
     });
-    // 지난 로그인이 보안 문자에서 멈췄으면 새 문자를 보여 준다.
+    // 지난 로그인이 보안 문자에서 멈췄으면 새 문자를 보여 준다. 페이지를 열기만 할 때는 자동 제출하지 않는다.
     if (form.getAttribute("data-reason") === "captcha") {
-        showCaptcha("");
+        showCaptcha("", false);
     }
     sync();
     }

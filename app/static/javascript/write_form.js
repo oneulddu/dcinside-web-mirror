@@ -508,7 +508,19 @@
     var board = form.getAttribute("data-board") || "";
     var kind = form.getAttribute("data-kind") || "";
     var backUrl = post.safePath(form.getAttribute("data-back-url")) || "/";
-    var captcha = post.createCaptcha("write-captcha", "article", board);
+    var captcha = post.createCaptcha("write-captcha", "article", board, null, {
+        snapshot: draftSnapshot,
+        submit: function () {
+            if (!state.loaded || state.sending || state.retryUntil > Date.now()) {
+                return;
+            }
+            var answer = captcha.answer();
+            if (!answer || answer.imageFailed || !answer.code) {
+                return;
+            }
+            submit({ preventDefault: function () {} });
+        }
+    });
     // images: 새 사진({file, url})과 수정할 글의 원래 사진({keep, url})이 본문 순서대로 섞인다.
     // originals: 수정할 글의 사진이 아닌 원래 블록({index, preview}).
     var state = { sending: false, retryUntil: 0, retryTimer: null, leaving: false, initial: "", images: [], caret: null,
@@ -542,7 +554,8 @@
     }
 
     function draftSnapshot() {
-        return JSON.stringify([el.subject.value, el.body.value, headValue(), state.images.map(item => item.id),
+        return JSON.stringify([el.nickname.value, el.password.value, state.mode,
+            el.subject.value, el.body.value, headValue(), state.images.map(item => item.id),
             state.originals.map(item => item.index), state.videos.map(file => [file.name, file.size, file.lastModified]),
             state.dccons.map(item => [item.slot, item.package_idx, item.detail_idx]), pollOpen() ? pollPayload() : null,
             el.html?.checked, el.autoDelete?.checked, optionsPayload()]);
