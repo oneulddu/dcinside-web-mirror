@@ -1914,22 +1914,21 @@ def test_relay_reachable_uses_proxy_host_and_port(monkeypatch):
     assert service.relay_reachable("not a url") is False
     assert seen[0] == (("100.64.0.2", 8899), 2)
 
-@pytest.mark.parametrize("kind,galltype,query_kind", [(None, "G", ""), ("minor", "M", "minor"), ("mini", "MI", "mini")])
-def test_vote_captcha_uses_pc_session(setup, kind, galltype, query_kind):
+@pytest.mark.parametrize("kind", [None, "minor", "mini"])
+def test_vote_captcha_uses_app_captcha(setup, kind):
     _, client, manager, _ = setup
     unlock(client)
     extra = {"kind": kind} if kind else {}
     manager.result = {"ok": False, "error": {"name": "CaptchaRequiredError", "cause": ""}}
     response = post(client, "/read/vote", pid=123, **extra)
     captcha = response.json["captcha"]
-    assert captcha["image_url"] == (f'/write/captcha?kind=vote&board=programming&key={captcha["key"]}'
-                                    f'&pid=123&gallery_kind={query_kind}')
+    assert captcha["image_url"] == f'/write/captcha?kind=recommend&board=programming&key={captcha["key"]}'
     service._last_success.clear()
     manager.result = {"ok": True, "data": {"result": True, "count": 4}}
     response = post(client, "/read/vote", pid=123, direction="down", captcha_key="b" * 16, captcha_code=" ab12 ", **extra)
     assert response.json == {"ok": True, "message": "비추천했어요."}
-    assert manager.calls[-1] == ("downvote", {"gallery": "programming", "no": 123, "captcha": None,
-                                              "pc": {"key": "b" * 16, "code": "ab12", "galltype": galltype}})
+    assert manager.calls[-1] == ("downvote", {"gallery": "programming", "no": 123,
+                                              "captcha": {"key": "b" * 16, "code": "ab12"}})
 
 
 @pytest.mark.parametrize("mode", [None, "", "login", "ACCOUNT", 1, True, {}, []])
@@ -2025,6 +2024,21 @@ def test_pc_vote_captcha_image_route(setup):
     for query in ["pid=0&gallery_kind=minor", "pid=1&gallery_kind=person", "gallery_kind=minor", "pid=1&gallery_kind=bad"]:
         assert client.get("/write/captcha?kind=vote&board=ai_utilize&key=" + "c" * 16 + "&" + query).status_code == 400
     assert len(manager.calls) == 1
+
+
+def test_anonymous_vote_sends_app_captcha_answer(setup):
+    _, client, manager, _ = setup
+    unlock(client)
+    manager.result = {"ok": False, "error": {"name": "ApiError", "cause": "코드를 입력해 주세요."}}
+    response = post(client, "/read/vote", pid=123)
+    assert response.json["code"] == "captcha_required"
+    key = response.json["captcha"]["key"]
+    service._last_success.clear()
+    manager.result = {"ok": True, "data": {"result": True, "cause": "추천 하였습니다."}}
+    response = post(client, "/read/vote", pid=123, captcha_key=key, captcha_code="6f")
+    assert response.json == {"ok": True, "message": "추천했어요."}
+    assert manager.calls[-1] == ("upvote", {"gallery": "programming", "no": 123,
+                                            "captcha": {"key": key, "code": "6f"}})
 
 # ----- 댓글 쓰기 -----
 

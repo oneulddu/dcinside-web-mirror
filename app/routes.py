@@ -1697,10 +1697,6 @@ def read_vote():
     if account:
         return _write_result(op, board, kind, no=int(pid), captcha=captcha,
                              session={"type": "login", "account": slot}, captcha_auto=captcha_auto)
-    gall_type = _pc_gall_type(kind)
-    if captcha and gall_type:
-        return _write_result(op, board, kind, no=int(pid), captcha=None, pc=dict(captcha, galltype=gall_type),
-                             captcha_auto=captcha_auto)
     return _write_result(op, board, kind, no=int(pid), captcha=captcha, captcha_auto=captcha_auto)
 
 
@@ -2056,17 +2052,12 @@ def _write_result(op, board, kind, captcha_auto=False, **payload):
                 "comment_delete": "댓글 삭제를", "modify": "글 수정을", "modify_info": "수정할 글 불러오기를"}[op]
         result["message"] = f"디시가 {name} 받지 않았어요." + (f" 디시 안내: {cause}" if cause else "")
     elif result["code"] == "captcha_required":
-        if "pc" not in payload and payload.get("captcha"):
+        if payload.get("captcha"):
             _record_rejected_captcha(op, board, payload.get("captcha"))
         key = secrets.token_hex(8)
-        if op in ("upvote", "downvote") and _pc_gall_type(kind) and payload.get("session", {}).get("type") != "login":
-            # 유동 추천 보안 문자는 PC 문자로 받고, 답도 같은 PC 쿠키 세션으로 보낸다.
-            image_url = url_for("main.write_captcha", kind="vote", board=board, key=key,
-                                pid=payload["no"], gallery_kind=kind or "")
-        else:
-            captcha_kind = {"write": "article", "modify": "article", "modify_info": "article",
-                            "delete": "article", "comment": "comment", "comment_delete": "comment"}.get(op, "recommend")
-            image_url = url_for("main.write_captcha", kind=captcha_kind, board=board, key=key)
+        captcha_kind = {"write": "article", "modify": "article", "modify_info": "article",
+                        "delete": "article", "comment": "comment", "comment_delete": "comment"}.get(op, "recommend")
+        image_url = url_for("main.write_captcha", kind=captcha_kind, board=board, key=key)
         result["captcha"] = {"key": key, "image_url": image_url}
     response = jsonify(result)
     response.status_code = status

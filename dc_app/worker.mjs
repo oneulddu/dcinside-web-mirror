@@ -62,7 +62,7 @@ const LOGIN_INTERVAL_MS = 10000;
 const ACCOUNT_MUTATIONS = new Set(['upvote', 'downvote', 'write', 'comment', 'delete', 'comment_delete', 'modify']);
 function captchaRejection(value) {
   return [value?.cause, value?.message, value?.msg].some(text => typeof text === 'string'
-    && /captcha|보안\s?(?:코드|문자)|자동\s?입력|코드가\s?설정된\s?갤러리/i.test(text));
+    && /captcha|보안\s?(?:코드|문자)|자동\s?입력|코드가\s?설정된\s?갤러리|코드를\s?입력/i.test(text));
 }
 function isCaptchaError(error) {
   return error.name === 'CaptchaRequiredError' || (error.name === 'ApiError' && captchaRejection(error));

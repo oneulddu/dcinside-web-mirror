@@ -29,10 +29,9 @@
     var board = panel.getAttribute("data-board") || "";
     var kind = panel.getAttribute("data-kind") || "";
     var pid = panel.getAttribute("data-pid") || "";
-    // 유동 추천은 인물 갤러리 말고는 노이즈를 지운 PC 보안 문자를 쓰고, 답도 그 문자를 받은 PC 세션으로 보낸다.
-    // 계정 추천은 로그인으로 보내야 해서 언제나 앱 보안 문자를 쓴다.
-    var captchaKind = kind === "person" ? "recommend" : "vote";
-    var captchaExtra = captchaKind === "vote" ? { pid: pid, gallery_kind: kind } : null;
+    // 유동·계정 추천 모두 앱 보안 문자를 쓴다.
+    var captchaKind = "recommend";
+    var captchaExtra = null;
     var captcha = post.createCaptcha("vote-captcha", captchaKind, board, captchaExtra, {
         submit: function () {
             if (!captcha || state.sending || state.retryUntil > Date.now() || !state.pending) {

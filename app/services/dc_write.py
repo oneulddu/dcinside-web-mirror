@@ -664,7 +664,7 @@ def perform(op, **payload):
         name = error.get("name")
         answered = name == "ApiError" or (result.get("ok") and data.get("result") in (False, "false"))
         captcha = name == "CaptchaRequiredError" or (answered and re.search(
-            r"captcha|보안\s?(?:코드|문자)|자동\s?입력|코드가\s?설정된\s?갤러리", cause, re.I))
+            r"captcha|보안\s?(?:코드|문자)|자동\s?입력|코드가\s?설정된\s?갤러리|코드를\s?입력", cause, re.I))
         if captcha:
             message = cause if payload.get("session", {}).get("type") != "login" else ""
             return {"ok": False, "code": "captcha_required", "message": message or "보안 코드를 입력해 주세요."}, 200
