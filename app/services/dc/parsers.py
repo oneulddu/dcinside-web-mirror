@@ -157,7 +157,17 @@ class ParserMixin:
         return bool(mobile_rows or pc_rows)
 
     def __is_usable_board_page(self, parsed, text, url):
-        return self.__has_board_rows(parsed) or "등록된 게시물이 없습니다." in text
+        if self.__has_board_rows(parsed) or "등록된 게시물이 없습니다." in text:
+            return True
+        origin = urlparse(url)
+        return (
+            origin.hostname == "m.dcinside.com"
+            and "serval" in parse_qs(origin.query)
+            and bool(parsed.xpath(
+                "//ul[contains(concat(' ', normalize-space(@class), ' '), ' gall-detail-lst ') and not(li)]"
+                "/following-sibling::*[1][self::div[@class='no-sch-continue']]"
+            ))
+        )
 
     def __is_usable_document_page(self, parsed, text, url):
         doc_head_containers = parsed.xpath("//div[contains(@class, 'gallview-tit-box')]")

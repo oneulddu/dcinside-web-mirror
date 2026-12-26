@@ -103,6 +103,32 @@ def test_parser_rejects_untrusted_or_ambiguous_targets(target):
     assert state['has_next'] is False
 
 
+@pytest.mark.parametrize('next_segment', [True, False])
+def test_empty_mobile_search_segment_renders_with_navigation(origin, next_segment):
+    api, _ = origin
+    async def request(method, url, **kwargs):
+        return 200, {}, (
+            '<ul class="gall-detail-lst "> </ul>'
+            '<div class="no-sch-continue"><p>하단의 화살표를 눌러 검색을 계속하십시오.</p></div>'
+            + nav(1, [('next', upstream(1, '-100') if next_segment else 'javascript:;')])
+        )
+    api._API__request_text = request
+    response = create_app().test_client().get('/board?board=test&s_type=subject_m&serval=word')
+    assert response.status_code == 200
+    assert '다른 검색어로 찾아보세요.' in response.text
+    assert '가져오지 못했습니다' not in response.text
+    assert ('search_pos=-100' in response.text) is next_segment
+
+
+def test_search_without_results_or_empty_marker_is_unavailable(origin):
+    api, _ = origin
+    async def request(method, url, **kwargs):
+        return 200, {}, '<ul class="gall-detail-lst"></ul>' + nav(1, [])
+    api._API__request_text = request
+    response = create_app().test_client().get('/board?board=test&s_type=subject_m&serval=word')
+    assert response.status_code == 503
+
+
 def test_upstream_cursor_mapping_and_reset():
     api = API.__new__(API)
     urls = api._API__build_list_urls('test', 1, search_keyword='word', search_pos='-123')

@@ -7,7 +7,27 @@ from pathlib import Path
 import pytest
 from requests import Response, Session
 
+from app import create_app
 from app.services import heung, youtube_meta
+
+
+def test_gallery_search_distinguishes_unknown_page_from_no_matches(monkeypatch):
+    monkeypatch.setattr(heung, "SEARCH_CACHE", {})
+    response = Response()
+    response.status_code = 200
+    response.encoding = "utf-8"
+    monkeypatch.setattr(heung.requests, "get", lambda *args, **kwargs: response)
+    response._content = b"<title>Just a moment...</title>"
+    with pytest.raises(RuntimeError):
+        heung.search_galleries("word")
+    response._content = (
+        '<div class="integrate_cont gallsch_result_all brd">'
+        '<div class="notfound_txt"><p>[word]에 대한 검색 결과가 없습니다.</p></div></div>'
+    ).encode()
+    page = create_app().test_client().get("/?heung_q=word")
+    assert "검색 결과 0건" in page.text
+    assert "검색 결과가 없어요." in page.text
+    assert "가져오지 못했습니다" not in page.text
 
 
 @pytest.mark.parametrize("source", ["heung", "youtube"])

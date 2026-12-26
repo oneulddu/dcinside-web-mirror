@@ -319,8 +319,7 @@ def search_galleries(query):
 
     container = soup.select_one("div.integrate_cont.gallsch_result_all")
     if container is None:
-        _search_cache_set(cache_key, [])
-        return []
+        raise RuntimeError("missing gallery search results")
 
     def infer_kind(href):
         if "/mgallery/" in href:
@@ -387,5 +386,7 @@ def search_galleries(query):
             items[existing_index] = items.pop()
         else:
             items.pop()
+    if not items and container.select_one("div.notfound_txt") is None:
+        raise RuntimeError("unrecognized gallery search results")
     _search_cache_set(cache_key, items)
     return items
