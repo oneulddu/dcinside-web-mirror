@@ -720,6 +720,78 @@ async def test_document_mixed_not_found_and_timeout_is_unavailable():
 
 
 @pytest.mark.asyncio
+async def test_document_browser_transport_recovers_challenged_page(monkeypatch):
+    from curl_cffi.requests import Response
+
+    class Challenge:
+        status = 403
+        headers = {"cf-mitigated": "challenge"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        async def text(self):
+            return "<title>Just a moment...</title>"
+
+    async def fetch(session, method, url, **kwargs):
+        assert session.impersonate == "chrome124"
+        assert not session.allow_redirects
+        assert method == "GET" and url == "https://m.dcinside.com/board/test/123"
+        assert kwargs["headers"]["User-Agent"] == dc_api.MOBILE_USER_AGENT
+        kwargs["content_callback"](b'<div class="gall-tit-box"><span class="tit">title</span></div>')
+        kwargs["content_callback"](b'<div class="thum-txtin"><p>mobile body</p></div>')
+        response = Response()
+        response.status_code = 200
+        return response
+
+    monkeypatch.setattr(aiohttp.ClientSession, "request", lambda *args, **kwargs: Challenge())
+    monkeypatch.setattr(dc_api.AsyncSession, "request", fetch)
+    async with API() as api:
+        doc = await api.document("test", "123")
+        assert doc.contents == "mobile body"
+
+
+@pytest.mark.asyncio
+async def test_browser_transport_limits_bytes_and_shares_only_allowed_cookies(monkeypatch):
+    monkeypatch.setattr(dc_api, "DC_TEXT_MAX_BYTES", 4)
+    received = []
+
+    async def handle(request):
+        received.append((dict(request.cookies), dict(await request.post())))
+        response = web.Response(body=b"large" if request.path == "/large" else b"ok")
+        response.set_cookie("ci_c", "allowed")
+        response.set_cookie("tracking", "drop")
+        return response
+
+    app = web.Application()
+    app.router.add_post("/{path}", handle)
+    async with TestServer(app) as server, API() as api:
+        base = server.make_url("/").with_host("localhost")
+        await api._browser_request_text("POST", str(base / "comments"), {}, {"no": "123"}, None)
+        with pytest.raises(ValueError, match="byte limit"):
+            await api._browser_request_text("POST", str(base / "large"), {}, {}, {"list_count": "30"})
+        assert received[0][1] == {"no": "123"}
+        assert received[1][0]["ci_c"] == "allowed"
+        assert received[1][0]["list_count"] == "30"
+        assert "tracking" not in received[1][0]
+
+
+@pytest.mark.asyncio
+async def test_document_challenge_is_unavailable_not_deleted(caplog):
+    api = API.__new__(API)
+    async def request(method, url, **kwargs):
+        return 403, {"Cf-Mitigated": "challenge"}, "<title>Just a moment...</title>"
+    api._API__request_text = request
+    with pytest.raises(dc_api.DocumentUnavailableError):
+        await api.document("test", "123", kind="minor")
+    assert "m.dcinside.com:challenge:403" in caplog.text
+    assert "gall.dcinside.com:challenge:403" in caplog.text
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [403, 429, 500])
 async def test_document_transient_http_failures_are_unavailable(status):
     class FakeResponse:

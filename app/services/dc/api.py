@@ -11,6 +11,10 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urls
 
 import aiohttp
 import lxml.html
+from curl_cffi import CurlOpt
+from curl_cffi.curl import CURL_WRITEFUNC_ERROR
+from curl_cffi.requests import AsyncSession
+from curl_cffi.requests.exceptions import RequestException
 from yarl import URL
 
 from .search import normalize_search_pos, search_pagination
@@ -181,6 +185,13 @@ from .models import Comment, Document, DocumentIndex, Image
 from .parsers import ParserMixin, has_gallery_image_icon, has_gallery_video_icon, to_int
 
 
+def _is_challenge(status, headers):
+    return status == 403 and any(
+        key.lower() == "cf-mitigated" and value == "challenge"
+        for key, value in headers.items()
+    )
+
+
 class _DCResponse(aiohttp.ClientResponse):
     async def text(self, encoding=None, errors="strict"):
         # Count decompressed bytes, even for chunked responses. Keep aiohttp's
@@ -278,9 +289,12 @@ class API(ParserMixin):
             connector=connector,
         )
         self.__request_slots = asyncio.Semaphore(DC_CONN_LIMIT)
+        self._browser_session = None
         self.last_board_headtexts = []
     async def close(self):
         await self.session.close()
+        if self._browser_session is not None:
+            await self._browser_session.close()
     async def __aenter__(self):
         return self
     async def __aexit__(self, *args, **kwargs):
@@ -611,6 +625,47 @@ class API(ParserMixin):
             return float(DC_RATE_LIMIT_COOLDOWN)
         return min(max(delay, 0.0), float(DC_RATE_LIMIT_MAX_COOLDOWN))
 
+    async def _browser_request_text(self, method, url, headers, data, cookies):
+        if self._browser_session is None:
+            self._browser_session = AsyncSession(
+                impersonate="chrome124", max_clients=DC_CONN_LIMIT,
+                allow_redirects=False, discard_cookies=True, timeout=HTTP_TIMEOUT,
+                curl_options={
+                    CurlOpt.PROXY: "",
+                    CurlOpt.DNS_CACHE_TIMEOUT: DC_DNS_CACHE_TTL,
+                    CurlOpt.CONNECTTIMEOUT: min(10, HTTP_TIMEOUT),
+                },
+            )
+        target = URL(url)
+        jar = self.session.cookie_jar
+        outgoing = jar.filter_cookies(target)
+        for key, value in (cookies or {}).items():
+            outgoing[key] = value
+        if outgoing:
+            headers = {**headers, "Cookie": outgoing.output(header="", sep=";").strip()}
+        body = bytearray()
+        oversized = False
+
+        def receive(chunk):
+            nonlocal oversized
+            if len(body) + len(chunk) > DC_TEXT_MAX_BYTES:
+                oversized = True
+                return CURL_WRITEFUNC_ERROR
+            body.extend(chunk)
+            return len(chunk)
+
+        try:
+            response = await self._browser_session.request(
+                method, url, headers=headers, data=data, content_callback=receive,
+            )
+        except RequestException as exc:
+            if oversized:
+                raise ValueError("DC response exceeds text byte limit") from exc
+            raise
+        jar.update_cookies_from_headers(response.headers.get_list("set-cookie"), target)
+        text = "" if response.status_code == 429 else body.decode(response.encoding)
+        return response.status_code, dict(response.headers), text
+
     async def __request_text(
         self,
         method,
@@ -655,6 +710,13 @@ class API(ParserMixin):
                     text = "" if res.status == 429 else await res.text()
                     status = res.status
                     response_headers = dict(res.headers)
+                if host in DC_REDIRECT_HOSTS and _is_challenge(status, response_headers):
+                    # Keep both transports under the same admission slot and request deadline.
+                    async with asyncio.timeout(HTTP_TIMEOUT - (time.monotonic() - started)):
+                        status, response_headers, text = await self._browser_request_text(
+                            method, url, request_headers, data, cookies,
+                        )
+                    observed_status = status
                 upstream_finished = time.monotonic()
 
                 # Publish cooldown before releasing admission to queued requests.
@@ -946,7 +1008,8 @@ class API(ParserMixin):
                     continue
                 if status >= 400:
                     if failure_outcomes is not None:
-                        failure_outcomes.append((host, "http_error", status))
+                        challenge = _is_challenge(status, response_headers)
+                        failure_outcomes.append((host, "challenge" if challenge else "http_error", status))
                     continue
                 if not text:
                     if failure_outcomes is not None:
